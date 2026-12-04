@@ -3,7 +3,7 @@
 # profile's own cordis.patch.yml, --patch overlays) override this row by id.
 #
 # The row mounts at the HOST layer on purpose:
-#   - Settings → 夏尔 Ciel edits this `advisor` Profile entry on modern DSH;
+#   - Plugins → 夏尔 Ciel inline config edits this `advisor` entry on modern DSH;
 #     older hosts use the `ciel` settings namespace via the legacy adapter.
 #     The entry id stays stable for configuration continuity;
 #   - the `ask_advisor` tool and the guidance prompt section become available

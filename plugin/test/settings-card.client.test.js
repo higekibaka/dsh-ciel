@@ -46,7 +46,7 @@ function settingsCard(overrides = {}) {
       },
     }) },
     on: () => () => {}, get: () => undefined,
-    slots: { inject(name, register) { if (name === 'settings.section' || name === 'settings.plugin.item') register() }, register(def) { registrations.push(def); return () => {} } },
+    slots: { inject(name, register) { if (name === 'plugins.bundle.config' || name === 'settings.plugin.item') register() }, register(def) { registrations.push(def); return () => {} } },
     effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
   })
   return {
@@ -193,13 +193,12 @@ test('refused atomic save retains the secret draft and old hosts cannot accept s
   assert.match(text(rt.render()), /重启 DSH/)
 })
 
-test('Ciel registers one dedicated left-navigation page after Agent presets', t => {
+test('Ciel registers one inline bundle-detail config panel', t => {
   const rt = settingsCard(); t.after(() => rt.dispose())
   assert.equal(rt.registrations.length, 1)
-  assert.equal(rt.registrations[0].name, 'settings.section')
-  assert.equal(rt.registrations[0].id, 'ciel')
-  assert.equal(rt.registrations[0].order, 30)
-  assert.equal(rt.registrations[0].label(), '夏尔 Ciel')
+  assert.equal(rt.registrations[0].name, 'plugins.bundle.config')
+  assert.equal(rt.registrations[0].key, 'dsh-ciel')
+  assert.equal(rt.registrations[0].id, undefined)
 })
 
 test('unsaved Switch state survives navigation while status distinguishes persisted and staged values', t => {

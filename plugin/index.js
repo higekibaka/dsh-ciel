@@ -418,7 +418,7 @@ export function apply(ctx, config) {
         const modelUsage = createModelUsage(cfg.provider, cfg.model)
         try {
         if (cfg.enabled === false) {
-          throw new Error('[ciel:gate:disabled] Ciel is disabled; enable it in Settings → Ciel advisor before consulting')
+          throw new Error('[ciel:gate:disabled] Ciel is disabled; enable it in Plugins → Ciel advisor before consulting')
         }
         if (!advisorGuardAvailable) {
           throw new Error('[ciel:gate:guard_unavailable] Ciel needs the host tools.guard() hook before it may start a model call')

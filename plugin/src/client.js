@@ -6,8 +6,8 @@ import { parseAdvisorItems } from '../advisor-content.js'
 import SIDEBAR_CSS from './sidebar.css'
 import SETTINGS_CSS from './settings.css'
 
-// dsh-ciel browser half: a dedicated Settings → 夏尔 Ciel page editing the
-// existing `ciel` namespace. Local controls use the host theme tokens.
+// dsh-ciel browser half: the bundle detail-page panel editing the existing
+// `advisor` config form. Local controls use the host theme tokens.
 // The hand-written module factory remains the package's browser artifact.
 //
 // The dedicated page retains staged edits with one atomic Save, per-field
@@ -419,7 +419,6 @@ window.__ModuleLoader__.load({
       if (scope === null) return null
       const snap = scope.getSnapshot()
       if (snap.status !== 'ready') return h('section', { 'aria-label': '夏尔 Ciel' },
-        h('h2', { style: { marginTop: 0 } }, '夏尔 Ciel'),
         h('p', { role: 'status' }, snap.status === 'loading' ? '正在加载 Ciel 设置…' : 'Ciel 设置暂不可用，请检查连接或插件状态。'))
       const value = snap.value || {}
       const section = settingsDescribe?.getSnapshot?.().view?.namespaces?.find(row => row.ns === 'advisor')
@@ -784,9 +783,8 @@ window.__ModuleLoader__.load({
 
       return h('section', { 'aria-label': '夏尔 Ciel', 'data-ciel-settings': '' },
         h('header', { 'data-ciel-settings-header': '' },
-          h('div', {}, h('div', { 'data-ciel-settings-heading': '' }, h('h2', {}, '夏尔 Ciel'),
-            h(Tag, { tone: value.enabled === false ? 'neutral' : 'success' }, value.enabled === false ? '当前已停用' : '当前已启用')),
-            h('p', { 'data-ciel-settings-subtitle': '' }, '顾问提供方向、先例、陷阱与验证目标。')),
+          h('div', {}, h('div', { 'data-ciel-settings-heading': '' },
+            h(Tag, { tone: value.enabled === false ? 'neutral' : 'success' }, value.enabled === false ? '当前已停用' : '当前已启用'))),
           h('div', { 'data-ciel-settings-enabled': '' }, renderField(FIELD_DEFS[0], 0))),
         h('p', { 'data-ciel-settings-notice': '' }, !snap.writable ? '当前设置为只读。' : dirty
           ? '草稿尚未保存。切换设置页或关闭此窗口仍会保留；保存后才生效。'
@@ -1085,9 +1083,11 @@ window.__ModuleLoader__.load({
           return undefined
         }
       }
-      ctx.slots.inject('settings.section', () =>
+      // The bundle detail page hosts this panel inline; the host passes only
+      // { view: 'page' }, and the panel reads the module-scope form bound above.
+      ctx.slots.inject('plugins.bundle.config', () =>
         ctx.slots.register(
-          { name: 'settings.section', id: 'ciel', order: 30, label: () => '夏尔 Ciel' },
+          { name: 'plugins.bundle.config', key: 'dsh-ciel' },
           CielSettingsSection,
         ),
       )

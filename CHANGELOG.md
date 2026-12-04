@@ -6,6 +6,13 @@ All notable changes to dsh-ciel are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.23.2] - 2026-12-05
+
+### UI & host integration
+
+- 将配置面板从独立设置页槽位（`settings.section`）迁移至插件管理器详情页内联槽位（`plugins.bundle.config`，`key: "dsh-ciel"`），并在 `dsh.client.inject` 中新增 `@deepseek-ai/dsh-client-ui-plugin-manager`，贴合新版 DSH 的插件详情页内联配置布局。
+- 精简面板外层标题/副标题与底部粘性操作栏边距以适配详情卡片容器；同步更新中英文插件元数据、禁用/缺密钥引导文案、README 文档及客户端/原生设置校验测试，原有配置键、暂存草稿与原子保存语义保持完全兼容。
+
 ## [0.23.1] - 2026-11-20
 
 ### Tool Retrieval compatibility

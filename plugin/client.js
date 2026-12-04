@@ -107,7 +107,7 @@
   var reasons = {
     disabled: "开关已关闭",
     "no-eligible-claims": "没有可检查的结构化建议",
-    "missing-key": "请在设置 → 夏尔 Ciel → Gemini Decision API 配置中填写密钥；官方接口也可使用 DSH 凭据或 GEMINI_API_KEY / GOOGLE_API_KEY",
+    "missing-key": "请在插件 → 夏尔 Ciel → Gemini Decision API 配置中填写密钥；官方接口也可使用 DSH 凭据或 GEMINI_API_KEY / GOOGLE_API_KEY",
     "invalid-config": "Gemini Decision API 配置无效，请检查 HTTPS 地址、模型 ID 和密钥格式",
     "time-unavailable": "咨询剩余时间不足",
     cancelled: "检查已取消",
@@ -630,11 +630,11 @@
 [data-ciel-setting-kind=number] [data-ciel-setting-help]{grid-column:1/-1}
 [data-ciel-setting=enabled] [data-ciel-setting-control]{flex-wrap:wrap;justify-content:flex-end}
 [data-ciel-settings-notice]{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);padding:8px 10px;border-radius:6px;margin:0}
-/* SettingsRoot owns 24px side/bottom scroll padding. Paint its entire bottom
-   gutter too: sticky content alone leaves a strip of scrolling text below it.
-   The opaque skirt is pointer-active, so covered controls cannot be clicked. */
+/* The plugin detail card owns the horizontal padding. Keep the sticky footer
+   inside that card instead of bleeding into a settings-only side gutter, while
+   the opaque skirt still prevents clicks on text scrolling underneath. */
 [data-ciel-settings-footer]{
-  --ciel-settings-gutter:24px;
+  --ciel-settings-gutter:0px;
   position:sticky;bottom:0;z-index:2;isolation:isolate;
   margin:4px calc(-1 * var(--ciel-settings-gutter)) 0;
   padding:14px var(--ciel-settings-gutter) 12px;
@@ -1103,7 +1103,6 @@
         if (snap.status !== "ready") return h(
           "section",
           { "aria-label": "夏尔 Ciel" },
-          h("h2", { style: { marginTop: 0 } }, "夏尔 Ciel"),
           h("p", { role: "status" }, snap.status === "loading" ? "正在加载 Ciel 设置…" : "Ciel 设置暂不可用，请检查连接或插件状态。")
         );
         const value = snap.value || {};
@@ -1442,17 +1441,11 @@
           h(
             "header",
             { "data-ciel-settings-header": "" },
-            h(
+            h("div", {}, h(
               "div",
-              {},
-              h(
-                "div",
-                { "data-ciel-settings-heading": "" },
-                h("h2", {}, "夏尔 Ciel"),
-                h(Tag, { tone: value.enabled === false ? "neutral" : "success" }, value.enabled === false ? "当前已停用" : "当前已启用")
-              ),
-              h("p", { "data-ciel-settings-subtitle": "" }, "顾问提供方向、先例、陷阱与验证目标。")
-            ),
+              { "data-ciel-settings-heading": "" },
+              h(Tag, { tone: value.enabled === false ? "neutral" : "success" }, value.enabled === false ? "当前已停用" : "当前已启用")
+            )),
             h("div", { "data-ciel-settings-enabled": "" }, renderField(FIELD_DEFS[0], 0))
           ),
           h("p", { "data-ciel-settings-notice": "" }, !snap.writable ? "当前设置为只读。" : dirty ? "草稿尚未保存。切换设置页或关闭此窗口仍会保留；保存后才生效。" : "以下修改均在点击「保存」后生效；恢复默认值也需要保存。"),
@@ -1746,9 +1739,9 @@
           }
         };
         ctx.slots.inject(
-          "settings.section",
+          "plugins.bundle.config",
           () => ctx.slots.register(
-            { name: "settings.section", id: "ciel", order: 30, label: () => "夏尔 Ciel" },
+            { name: "plugins.bundle.config", key: "dsh-ciel" },
             CielSettingsSection
           )
         );

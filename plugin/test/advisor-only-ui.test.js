@@ -123,13 +123,16 @@ test('source tree contains no review, inbox, annotation, composer or private cli
 
 test('mount registers only advisor settings, tool card and ciel-advice resource', async t => {
   const rt = harness(); t.after(() => rt.dispose())
-  assert.deepEqual(rt.registrations.map(row => row.def.name).sort(), ['settings.action', 'settings.section', 'sidebar.right.pane.tab', 'tool.call.toolview'])
+  assert.deepEqual(rt.registrations.map(row => row.def.name).sort(), ['plugins.bundle.config', 'settings.action', 'sidebar.right.pane.tab', 'tool.call.toolview'])
   assert.deepEqual(rt.providers.map(row => row.protocol), ['ciel-advice'])
   assert.deepEqual(rt.tabs.map(row => row.kind), ['ciel-advice'])
   assert.deepEqual(json(rt.plugin.__test.remoteMethodNames).sort(), ['callModelUsage', 'readAdvice'])
   assert.ok(rt.plugin.__test.fieldKeys.every(key => !/critic|review|^jevEnabled$/.test(key)))
   assert.equal(rt.registrations.find(row => row.def.name === 'tool.call.toolview').def.key, 'ask_advisor')
-  assert.equal(rt.registrations.find(row => row.def.name === 'settings.section').def.label(), '夏尔 Ciel')
+  const inline = rt.registrations.find(row => row.def.name === 'plugins.bundle.config')
+  assert.equal(inline.def.key, 'dsh-ciel')
+  // The bundle detail page passes only { view: 'page' }; the panel ignores props.
+  assert.ok(inline.Body({ view: 'page' }))
   await rt.plugin.__test.runtime.advisorCall('callModelUsage', { sessionId: 's1', kind: 'tool', id: 'c1' })
   assert.equal(rt.mounts.length, 1)
   assert.ok(rt.mounts[0].descriptors.every(row => row.service === 'cielAdvisor'))
@@ -211,7 +214,7 @@ test('read-only and refused saves preserve safe local control behavior', async t
 
 test('dual settings seams mount the client exactly once', async t => {
   const rt = harness({ both: true }); t.after(() => rt.dispose())
-  assert.equal(rt.registrations.filter(row => row.def.name === 'settings.section').length, 1)
+  assert.equal(rt.registrations.filter(row => row.def.name === 'plugins.bundle.config').length, 1)
   assert.equal(rt.registrations.filter(row => row.def.name === 'settings.action').length, 1)
   assert.equal(rt.styles.length, 1)
   assert.equal(input(rt.render(), 'Gemini API Key').props.value, '')
@@ -227,7 +230,7 @@ test('historical Jev metadata keeps a legacy provenance label', () => {
 
 test('the mount guard resets with its settings injection and a fresh apply', async t => {
   const rt = harness({ both: true }); t.after(() => rt.dispose())
-  const sections = () => rt.registrations.filter(row => row.def.name === 'settings.section').length
+  const sections = () => rt.registrations.filter(row => row.def.name === 'plugins.bundle.config').length
   assert.equal(sections(), 1)
   rt.runInjectCleanups()
   rt.plugin.apply(rt.ctx)
@@ -249,7 +252,7 @@ test('configForms namespace preserves redacted secret and advisor settings', asy
   const rt = harness({ configForms: true }); t.after(() => rt.dispose())
   assert.match(text(rt.render()), /已配置密钥/)
   assert.equal(input(rt.render(), 'Gemini API Key').props.value, '')
-  assert.equal(rt.registrations.filter(row => row.def.name === 'settings.section').length, 1)
+  assert.equal(rt.registrations.filter(row => row.def.name === 'plugins.bundle.config').length, 1)
 })
 
 test('advisor cards retain live/error/raw/structured rendering and keyboard disclosure', () => {
@@ -388,7 +391,7 @@ test('remote recognizes stable Cordis proxies and releases replaced connections'
 })
 
 
-test('settings footer seals the host bottom gutter and keeps action buttons together', async () => {
+test('settings footer stays inside the inline card and keeps action buttons together', async () => {
   const rt = harness(); const tree = rt.render()
   const footer = nodes(tree).find(node => node.props['data-ciel-settings-footer'] === '')
   assert.equal(footer.props['aria-label'], '设置保存操作')
@@ -396,7 +399,9 @@ test('settings footer seals the host bottom gutter and keeps action buttons toge
   const actions = nodes(footer).find(node => node.props['data-ciel-settings-footer-actions'] === '')
   assert.ok(button(actions, '放弃')); assert.ok(button(actions, '保存'))
   const styles = css('settings.css')
-  assert.match(styles, /--ciel-settings-gutter:24px/)
+  // Inline panel: the plugin detail card owns horizontal padding, so the sticky
+  // footer must not bleed into a settings-only gutter.
+  assert.match(styles, /--ciel-settings-gutter:0px/)
   assert.match(styles, /\[data-ciel-settings-footer\]::after\s*\{[^}]*top:100%;[^}]*height:var\(--ciel-settings-gutter\);background:var\(--dsw-alias-bg-layer-2\)/)
   assert.doesNotMatch(styles, /pointer-events:none|backdrop-filter/)
   await rt.dispose()

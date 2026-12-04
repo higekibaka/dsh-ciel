@@ -25,11 +25,11 @@
 [data-ciel-setting-kind=number] [data-ciel-setting-help]{grid-column:1/-1}
 [data-ciel-setting=enabled] [data-ciel-setting-control]{flex-wrap:wrap;justify-content:flex-end}
 [data-ciel-settings-notice]{font-size:12px;line-height:1.6;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2);padding:8px 10px;border-radius:6px;margin:0}
-/* SettingsRoot owns 24px side/bottom scroll padding. Paint its entire bottom
-   gutter too: sticky content alone leaves a strip of scrolling text below it.
-   The opaque skirt is pointer-active, so covered controls cannot be clicked. */
+/* The plugin detail card owns the horizontal padding. Keep the sticky footer
+   inside that card instead of bleeding into a settings-only side gutter, while
+   the opaque skirt still prevents clicks on text scrolling underneath. */
 [data-ciel-settings-footer]{
-  --ciel-settings-gutter:24px;
+  --ciel-settings-gutter:0px;
   position:sticky;bottom:0;z-index:2;isolation:isolate;
   margin:4px calc(-1 * var(--ciel-settings-gutter)) 0;
   padding:14px var(--ciel-settings-gutter) 12px;

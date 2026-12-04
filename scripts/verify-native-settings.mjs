@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Real DSH SettingsRoot + real advisor-only Ciel client, in JSDOM.
-// Only settings/RPC data are fixtures. CSS Modules are compiled from the real
-// stylesheets; no native component implementation or CSS is copied here.
+// Real DSH primitives + real advisor-only Ciel client, in JSDOM.
+// The panel renders the way the plugin detail page mounts it ({ view: 'page' });
+// the host shell itself is no longer part of the contract. Only settings/RPC
+// data are fixtures; CSS Modules are compiled from the real stylesheets.
 // Run from DSH checkout:
 // DSH_CHECKOUT=$PWD TSX_TSCONFIG_PATH=$PWD/tsconfig.base.client.json node --import tsx/esm /path/to/dsh-ciel/scripts/verify-native-settings.mjs
 import assert from 'node:assert/strict'
@@ -44,10 +45,9 @@ try {
   act = React.act || webRequire('react-dom/test-utils').act
   const h = React.createElement
   const load = relative => import(pathToFileURL(join(checkout, relative)).href)
-  const [{ Switch }, { Tag }, { SettingsRoot }] = await Promise.all([
+  const [{ Switch }, { Tag }] = await Promise.all([
     load('packages/client/ui-primitives/src/Switch.tsx'),
     load('packages/client/ui-primitives/src/Tag.tsx'),
-    load('packages/client/ui-settings-general/src/client/SettingsRoot.tsx'),
   ])
   const plugin = loadClientFactory(doc).factory(React, { 'react-dom': ReactDOM, '@deepseek-ai/dsh-client-ui-primitives': { Switch, Tag } })
   let value = { ...plugin.__test.defaults }, user = {}, revision = 0
@@ -84,36 +84,15 @@ try {
     },
   }
   await act(async () => { plugin.apply(ctx) })
-  const section = registrations.find(r => r.def.name === 'settings.section' && r.def.id === 'ciel')
-  assert.ok(section)
+  // 迁移后宿主在插件详情页以 { view: 'page' } 渲染该面板，左侧设置页外壳不再参与。
+  const section = registrations.find(r => r.def.name === 'plugins.bundle.config' && r.def.key === 'dsh-ciel')
+  assert.ok(section, 'the panel registers on the bundle detail slot')
+  assert.ok(!registrations.some(r => r.def.name === 'settings.section'), 'the settings sidebar entry is gone')
   assert.ok(!registrations.some(r => r.def.name === 'settings.plugin.item'))
-  const rows = [{ id: 'general', label: '通用设置', order: 0 }, { id: 'models', label: '模型', order: 10 }, { id: 'plugins', label: '插件', order: 15 }, { id: 'agent-presets', label: 'Agent 预设', order: 20 }, { id: section.def.id, label: section.def.label(), order: section.def.order }].sort((a, b) => a.order - b.order)
-  let shellState = { open: false, activeId: undefined }
-  const shellListeners = new Set()
-  const setShell = patch => { shellState = { ...shellState, ...patch }; for (const fn of shellListeners) fn() }
-  const shellProps = {
-    useStore: select => select(React.useSyncExternalStore(fn => { shellListeners.add(fn); return () => shellListeners.delete(fn) }, () => shellState)),
-    useShortcuts: select => select([]),
-    actions: { select: activeId => setShell({ activeId }), open: () => setShell({ open: true }), close: () => setShell({ open: false }), openSection: activeId => setShell({ activeId, open: true }) },
-    wide: true, reconnect() {}, t: key => key,
-    useSections: select => select(rows), useConnectionState: select => select('connected'), useOnboardingSteps: select => select([]),
-    useDesktopUpdate: select => select({ failed: false, opening: false }), openDesktopUpdate() {},
-    useSessions: select => select({ phase: 'ready', current: 'fixture', byId: { fixture: { blank: false, retainedBy: { mainView: 1 } } } }),
-    renderSlot(name, owner, options) {
-      if (name === 'settings.trigger' || name === 'settings.header') return '设置'
-      if (name === 'settings.close') return '关闭设置'
-      if (name === 'settings.section') return options.only === 'ciel' ? h(section.component, owner) : h('h2', null, rows.find(r => r.id === options.only)?.label)
-      return options?.fallback ?? null
-    },
-  }
-  const root = createRoot(doc.getElementById('settings-fixture')); roots.push(root)
-  await act(async () => root.render(h(SettingsRoot, shellProps)))
+  let root = createRoot(doc.getElementById('settings-fixture')); roots.push(root)
+  await act(async () => root.render(h(section.component, { view: 'page' })))
   const click = async node => { assert.ok(node, 'control exists'); await act(async () => node.click()) }
-  const nav = label => [...doc.querySelectorAll('nav button')].find(n => n.textContent === label)
   const button = label => [...doc.querySelectorAll('button')].find(n => n.textContent === label)
-  await click(doc.querySelector('[aria-haspopup="dialog"]'))
-  assert.deepEqual([...doc.querySelectorAll('nav button')].map(n => n.textContent), ['通用设置', '模型', '插件', 'Agent 预设', '夏尔 Ciel'])
-  await click(nav('夏尔 Ciel'))
   const findInputByLabel = (label) => {
     let input = doc.querySelector(`input[aria-label="${label}"], button[role="switch"][aria-label="${label}"]`)
     if (input) return input
@@ -177,10 +156,11 @@ try {
   assert.match(doc.body.textContent, /当前已启用/)
   assert.match(doc.body.textContent, /待保存 · 已关闭/)
   assert.equal(writes.length, 0)
-  await click(nav('插件'))
-  assert.equal(scopeListeners.size, 0, 'section subscription released on navigation')
-  await click(nav('夏尔 Ciel'))
-  assert.equal(sw().getAttribute('aria-checked'), 'false', 'draft survives section remount')
+  await act(async () => root.unmount())
+  assert.equal(scopeListeners.size, 0, 'panel subscription released on unmount')
+  // The detail page remounts the panel when the user navigates away and back.
+  await act(async () => { root = createRoot(doc.getElementById('settings-fixture')); roots.push(root); root.render(h(section.component, { view: 'page' })) })
+  assert.equal(sw().getAttribute('aria-checked'), 'false', 'draft survives panel remount')
   await click(button('放弃'))
   assert.equal(sw().getAttribute('aria-checked'), 'true')
   await click(advisorDecisionSwitch())
@@ -217,13 +197,13 @@ try {
   await click(button('清除密钥覆盖'))
   await click(button('保存'))
   assert.equal(value.decisionApiKey, '')
-  await click([...doc.querySelectorAll('button')].find(n => n.textContent === '关闭设置'))
+  await act(async () => root.unmount())
   assert.equal(scopeListeners.size, 0)
 
   assert.equal(network, 0)
   assert.equal(modelCalls, 0)
   assert.deepEqual(warnings, [])
-  console.log(JSON.stringify({ passed: true, settingsSidebarOrder: rows.map(r => r.id), advisorOnly: true, draftSurvivesNavigation: true, atomicSave: true, secretRedaction: true, labelClickAndFocus: true, network, modelCalls }))
+  console.log(JSON.stringify({ passed: true, panelSlot: 'plugins.bundle.config', advisorOnly: true, draftSurvivesRemount: true, atomicSave: true, secretRedaction: true, labelClickAndFocus: true, network, modelCalls }))
 } finally {
   if (act) await act(async () => { for (const root of roots) root.unmount(); for (const off of cleanups.reverse()) off() })
   globalThis.fetch = originalFetch

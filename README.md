@@ -8,17 +8,17 @@
 
 ## 安装与使用
 
-当前版本：**[0.23.1](https://github.com/higekibaka/dsh-ciel/releases/tag/v0.23.1)** · [npm](https://www.npmjs.com/package/dsh-ciel/v/0.23.1)。
+当前版本：**[0.23.2](https://github.com/higekibaka/dsh-ciel/releases/tag/v0.23.2)** · [npm](https://www.npmjs.com/package/dsh-ciel/v/0.23.2)。
 
-本版要求 **DSH >=0.2.0-rc.2**（兼容 `0.2.1` 与 `0.2.2-rc.1+`），Node.js 为 `^22.19.0 || >=24.0.0`。桌面版可在当前 GUI 中要求代理通过 `plugin_manager` 安装 `dsh-ciel@0.23.1`。CLI 用户在目标 profile 执行：
+本版要求 **DSH >=0.2.0-rc.2**（兼容 `0.2.1` 与 `0.2.2-rc.1+`），Node.js 为 `^22.19.0 || >=24.0.0`。桌面版可在当前 GUI 中要求代理通过 `plugin_manager` 安装 `dsh-ciel@0.23.2`。CLI 用户在目标 profile 执行：
 
 ```sh
-dsh plugin --profile <目标-profile> add dsh-ciel@0.23.1
+dsh plugin --profile <目标-profile> add dsh-ciel@0.23.2
 ```
 
 包更新后按安装结果提示重启 DSH 并刷新界面；不承诺自动热更新。**0.21.0+ 移除了批注评审及收件箱，旧评审文件保留但本版不能打开**；需要这些功能时先不要升级。升级前保留 profile 配置备份；本版不会自动清理旧评审配置，也不要删除共用的 Gemini Decision 连接配置。详见[升级与兼容说明](docs/compatibility-017.md)。
 
-在目标 DSH profile 中安装匹配的插件包；使用桌面版时不要并行启动另一个 Web profile。在 **设置 → 夏尔 Ciel** 选择已经注册的顾问提供方和模型并保存。默认路由不会自动配置提供方或凭据。
+在目标 DSH profile 中安装匹配的插件包；使用桌面版时不要并行启动另一个 Web profile。在 **插件 → 夏尔 Ciel** 详情页的内联配置里选择已经注册的顾问提供方和模型并保存。默认路由不会自动配置提供方或凭据。
 
 1. 先检查环境，再向 `ask_advisor` 提供具体问题和背景。
 2. 在工具卡片阅读建议，并在 DSH 原生右侧栏打开已保存的建议。

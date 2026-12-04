@@ -2,7 +2,7 @@ import { isAdvisorDecision } from '../advisor-protocol.js'
 
 const statusLabels = { completed: '已完成', partial: '部分完成', skipped: '已跳过', error: '不可用', cancelled: '已取消' }
 const reasons = {
-  disabled: '开关已关闭', 'no-eligible-claims': '没有可检查的结构化建议', 'missing-key': '请在设置 → 夏尔 Ciel → Gemini Decision API 配置中填写密钥；官方接口也可使用 DSH 凭据或 GEMINI_API_KEY / GOOGLE_API_KEY',
+  disabled: '开关已关闭', 'no-eligible-claims': '没有可检查的结构化建议', 'missing-key': '请在插件 → 夏尔 Ciel → Gemini Decision API 配置中填写密钥；官方接口也可使用 DSH 凭据或 GEMINI_API_KEY / GOOGLE_API_KEY',
   'invalid-config': 'Gemini Decision API 配置无效，请检查 HTTPS 地址、模型 ID 和密钥格式',
   'time-unavailable': '咨询剩余时间不足', cancelled: '检查已取消', timeout: '检查超时',
   'http-error': '服务请求失败', 'invalid-response': '服务响应无法解析', 'transport-error': '服务连接失败',
