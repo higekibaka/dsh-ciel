@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
+import { resolvedConfig } from './config-fixture.js'
 import { apply, Config, configValues, readCallModelUsage } from '../index.js'
 import { createAdvisorOperation } from '../advisor-operation.js'
 import { ADVISOR_METHODS, parseAdvisorRequest, advisorInvocation } from '../advisor-protocol.js'
@@ -32,18 +33,12 @@ async function createHostHarness(configOverrides = {}) {
   let registeredTool = null
   let startActivationImpl = null
   const cfg = {
-    enabled: true,
+    ...resolvedConfig({}),
     advisorTimeoutSeconds: 30,
     provider: 'test-provider',
     model: 'test-model',
     maxTokens: 2048,
-    maxCallsPerTurn: 3,
-    requireExploration: true,
-    enforceFollowupGap: true,
-    planReminderEnabled: true,
     reasoningEffort: 'high',
-    guidanceEnabled: true,
-    advisorDecisionEnabled: false,
     ...configOverrides,
   }
   const subagents = {
@@ -94,6 +89,10 @@ async function createHostHarness(configOverrides = {}) {
   }
 }
 
+function readResult(toolCallId) {
+  return { type: 'tool/result', data: { message: { role: 'tool', toolCallId, content: [{ type: 'text', text: 'verified' }] } } }
+}
+
 function createParentAgent(id = 'parent-session-1') {
   return {
     id,
@@ -101,6 +100,7 @@ function createParentAgent(id = 'parent-session-1') {
       snapshotEvents: () => [
         { type: 'turn/start', data: { turn: 1 } },
         { type: 'tool/call', data: { name: 'read', callId: 'read-1' } },
+        readResult('read-1'),
       ],
     },
   }
@@ -109,7 +109,7 @@ function createParentAgent(id = 'parent-session-1') {
 test('advisor config and wire surface contain no retired review capability', () => {
  const value = configValues(Config({}))
  assert.deepEqual(Object.keys(value).filter(key=>/^critic|^jevEnabled$/.test(key)), [])
- assert.deepEqual(ADVISOR_METHODS, ['readAdvice','callModelUsage'])
+ assert.deepEqual(ADVISOR_METHODS, ['readAdvice', 'callModelUsage', 'decisionCredentialStatus', 'listSessionAdvice'])
  assert.deepEqual(RECORD_KINDS, ['advice','calls'])
  for(const method of ADVISOR_METHODS) assert.equal(advisorInvocation(method).service, 'cielAdvisor')
  for(const method of ['start','feedback','cancel','inboxList','readReview']) assert.throws(()=>parseAdvisorRequest(method,{}))
@@ -259,6 +259,8 @@ test('ask_advisor uses 0.2.1-rc.2 subagents.startActivation with caller delivery
   })
   const storedAdvice = await advisorRepository.readRecord('advice', 'parent-ok', 'tool:call-ok-1')
   assert.equal(storedAdvice?.items?.length, 1)
+  assert.equal(out.recordStatus, 'saved')
+  assert.equal(storedAdvice.recordStatus, 'saved')
   const storedUsage = await readCallModelUsage('parent-ok', 'tool', 'call-ok-1')
   assert.deepEqual(storedUsage?.used, [{ provider: 'actual-provider', model: 'actual-model' }])
 })
@@ -444,6 +446,7 @@ test('ask_advisor pins reasoningEffort before DSH 0.2.2+ step preparation lock w
           snapshotEvents: () => [
             { type: 'turn/start', data: { turn: 1 } },
             { type: 'tool/call', data: { name: 'read', callId: 'read-sel-1' } },
+            readResult('read-sel-1'),
           ],
         },
       },
@@ -514,6 +517,7 @@ test('ask_advisor pins reasoningEffort before DSH 0.2.2+ step preparation lock w
           snapshotEvents: () => [
             { type: 'turn/start', data: { turn: 1 } },
             { type: 'tool/call', data: { name: 'read', callId: 'read-lf-1' } },
+            readResult('read-lf-1'),
           ],
         },
       },
@@ -531,4 +535,240 @@ test('ask_advisor registers with deferLoading: true so routine turns avoid schem
   } finally {
     await harness.dispose()
   }
+})
+
+const query = { question: 'Which trade-offs matter?', context: 'Two adapters are installed.' }
+const sampleAdvice = 'Missing live version data.\n## [mid] Inspect both\nframing: Compare adapters.\nverification_target: Read their manifests.'
+function finishedRun(text = sampleAdvice) {
+  return { result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text }] }) }
+}
+
+test('only real settled exploration admits a consultation; form errors never reserve a slot', async t => {
+  const h = await createHostHarness({ explorationScope: 'turn', maxCallsPerTurn: 1 })
+  t.after(() => h.dispose())
+  const agent = createParentAgent('scope-host')
+  const events = [...agent.session.snapshotEvents(), { type: 'turn/start', data: { turn: 2 } }]
+  agent.session.snapshotEvents = () => events
+  const invoke = args => h.tool.execute({ ...query, ...args }, { agent, callId: 'form' })
+  let started = 0
+  h.setStartActivation(() => { started++; return finishedRun() })
+  await assert.rejects(invoke({ question: '  \t' }), /\[ciel:gate:empty_question\]/)
+  await assert.rejects(invoke({ context: '' }), /\[ciel:gate:empty_context\]/)
+  const sensitive = 'Bearer ' + 'A'.repeat(32)
+  for (const field of ['constraints', 'newFacts']) {
+    await assert.rejects(invoke({ [field]: [sensitive] }), /\[ciel:gate:sensitive_input\]/)
+    await assert.rejects(invoke({ [field]: [...Array(6).fill('safe'), sensitive] }), /\[ciel:gate:sensitive_input\]/)
+  }
+  await assert.rejects(invoke({}), /\[ciel:gate:explore_first\].*in this turn/)
+  assert.equal(started, 0)
+  h.cfg.explorationScope = 'session'
+  assert.equal((await invoke({})).recordStatus, 'saved')
+  await assert.rejects(invoke({}), /\[ciel:gate:budget_exhausted\]/)
+  assert.equal(started, 1)
+})
+
+test('optional fields form separate prompt sections; both focus and verified follow-ups narrow the request', async t => {
+  const h = await createHostHarness()
+  t.after(() => h.dispose())
+  const { properties, required } = h.tool.parameters
+  assert.deepEqual(required, ['question', 'context'])
+  assert.deepEqual(properties.focus.enum, ['alternatives', 'pitfalls', 'prior-art', 'evaluation'])
+  for (const field of ['constraints', 'newFacts']) {
+    assert.equal(properties[field].type, 'array')
+    assert.equal(properties[field].items.type, 'string')
+  }
+  const prompts = []
+  h.setStartActivation(spec => { prompts.push(spec.prompt[0].text); return finishedRun() })
+  const agent = createParentAgent('follow-up')
+  const events = agent.session.snapshotEvents()
+  agent.session.snapshotEvents = () => events
+  await h.tool.execute({ ...query, focus: 'pitfalls', constraints: [' ', ' No packages '], newFacts: ['Tests pass'] }, { agent, callId: 'a' })
+  assert.match(prompts[0], /Hard constraints.*\n- k1: No packages\n\nNew facts.*\n- f1: Tests pass/)
+  assert.match(prompts[0], /Focus: .*pitfalls/)
+  assert.match(prompts[0], /2–4/)
+  events.push({ type: 'tool/call', data: { name: 'ask_advisor', callId: 'a' } },
+    { type: 'tool/call', data: { name: 'grep', callId: 'parallel' } }, readResult('a'), readResult('parallel'))
+  await assert.rejects(h.tool.execute(query, { agent, callId: 'b' }), /\[ciel:gate:followup_gap\]/)
+  events.push({ type: 'tool/call', data: { name: 'read', callId: 'checked' } }, readResult('checked'))
+  await h.tool.execute(query, { agent, callId: 'c' })
+  assert.match(prompts[1], /2–4/)
+  assert.doesNotMatch(prompts[1], /Focus:/)
+})
+
+test('redaction precedes parsing, output metadata and persistent history; a failed write falls back inline', async t => {
+  const h = await createHostHarness()
+  t.after(() => h.dispose())
+  const secret = 'ghp_' + 'a'.repeat(32)
+  h.setStartActivation(() => finishedRun(sampleAdvice.replace('Inspect both', secret)))
+  const agent = createParentAgent('redact-answer')
+  const result = await h.tool.execute(query, { agent, callId: 'ok' })
+  const meta = h.tool.output.presentationMeta(query, result)
+  const record = await advisorRepository.readRecord('advice', agent.id, 'tool:ok')
+  for (const value of [result, meta, record]) {
+    assert.equal(value.recordStatus, 'redacted')
+    assert.equal(value.preamble, 'Missing live version data.')
+    assert.equal(value.items[0].title, '[REDACTED]')
+    assert.ok(!JSON.stringify(value).includes(secret))
+  }
+  assert.deepEqual(h.tool.output.schema.properties.recordStatus.enum, ['saved', 'redacted', 'not-saved'])
+  assert.equal(h.tool.output.schema.properties.preamble.type, 'string')
+  const failed = await h.tool.execute(query, { agent, callId: 'x'.repeat(513) })
+  assert.equal(failed.recordStatus, 'not-saved')
+  assert.equal(h.tool.output.presentationMeta(query, failed).recordStatus, 'not-saved')
+  assert.equal(failed.text, result.text)
+})
+
+const message = (text, kind = 'user') => ({ type: 'user/message', data: { source: { kind }, content: [{ type: 'text', text }] } })
+const nextTick = () => new Promise(resolve => setImmediate(resolve))
+function installPlanningContext(h, agent) {
+  let reminder
+  agent.ctx = { get: name => name === 'systemPrompt' ? { context(def) { reminder = def.text } } : undefined }
+  h.emitAgentCreated(agent)
+  return reminder
+}
+function planningResponse(request, mechanical) {
+  const binary = yes => ({ type: 'noul', noul: yes ? 0.95 : 0.05, confidence: 0.95 })
+  return Response.json({ answers: {
+    openSpace: binary(!mechanical), mechanical: binary(mechanical), environmentDetermined: binary(false),
+    irreversibility: { type: 'score', score: mechanical ? 0 : 3, confidence: 0.95,
+      legend: request.questions.irreversibility.criteria,
+      probabilities: mechanical ? { 0: 1, 1: 0, 2: 0, 3: 0 } : { 0: 0, 1: 0, 2: 0, 3: 1 } },
+  } })
+}
+
+test('planning profile is non-blocking, reads only the latest real task and is cached once per agent and turn', async t => {
+  const h = await createHostHarness({ decisionApiKey: 'fixture', reasoningEffort: 'provider', maxCallsPerTurn: 4 })
+  t.after(() => h.dispose())
+  const pending = []
+  t.mock.method(globalThis, 'fetch', (_, init) => new Promise(resolve => {
+    const request = JSON.parse(init.body)
+    pending.push({ request, signal: init.signal, finish: mechanical => resolve(planningResponse(request, mechanical)) })
+  }))
+  const agent = createParentAgent('profile-host')
+  const events = agent.session.snapshotEvents()
+  agent.session.snapshotEvents = () => events
+  const reminder = installPlanningContext(h, agent)
+  events.push({ type: 'tool/call', data: { name: 'todo_write', callId: 'plan' } })
+  assert.match(reminder(), /plan-reminder/)
+  await h.runAgentRequest(agent)
+  await nextTick()
+  assert.equal(pending.length, 0, 'reminder classification is opt-in')
+  h.cfg.decisionReminderEnabled = true
+  h.emitVolatileUpdate()
+  reminder() // Assembly may precede publication of the user event.
+  const task = 'Choose a storage boundary for the new public API.'
+  events.push(message('Superseded task content.'), message(task + '<system-reminder>private</system-reminder>'),
+    message('Internal runtime context.', 'runtime-context'), message('System prompt content.', 'system-prompt'),
+    message('Injected by a plugin.', 'plugin'), message('<system-reminder>private</system-reminder>'))
+  reminder()
+  const base = { model: 'caller' }
+  const request = h.runAgentRequest(agent, base)
+  assert.equal(await Promise.race([request, nextTick()]), base, 'caller must not wait for the pending decision')
+  await nextTick()
+  assert.equal(pending.length, 1)
+  assert.deepEqual(pending[0].request.input.map(part => JSON.parse(part.text).text), [task])
+  const efforts = []
+  h.setStartActivation(async spec => {
+    efforts.push(spec.agentOptions.reasoningEffort)
+    const child = { id: spec.childId, ctx: { get: () => undefined }, session: agent.session }
+    h.emitAgentCreated(child)
+    await h.runAgentRequest(child)
+    return finishedRun()
+  })
+  const consult = () => h.tool.execute(query, { agent, callId: 'profile-' + efforts.length })
+  await consult()
+  pending[0].finish(false)
+  await nextTick()
+  await consult() // Ready, but the independent effort switch is still off.
+  h.cfg.decisionEffortRoutingEnabled = true
+  await consult()
+  h.cfg.reasoningEffort = 'low'
+  await consult()
+  assert.deepEqual(efforts, [undefined, undefined, 'high', 'low'])
+  assert.equal(pending.length, 1, 'advisor children must not launch profiles')
+  h.cfg.reasoningEffort = 'provider'
+  events.push({ type: 'turn/start', data: { turn: 2 } }, message('Rename every usage of the old method.'),
+    { type: 'tool/call', data: { name: 'todo_write', callId: 'plan2' } })
+  assert.match(reminder(), /plan-reminder/)
+  await nextTick()
+  assert.equal(pending.length, 2)
+  pending[1].finish(true)
+  await nextTick()
+  assert.equal(reminder(), '')
+  await consult()
+  assert.equal(efforts.at(-1), undefined, 'previous turn effort is not inherited')
+  h.cfg.decisionReminderEnabled = false
+  h.emitVolatileUpdate()
+  assert.match(reminder(), /plan-reminder/)
+})
+
+test('a new turn and disabling the independent toggle cancel pending profiles without blocking the caller', async t => {
+  const h = await createHostHarness({ decisionApiKey: 'fixture', decisionReminderEnabled: true })
+  t.after(() => h.dispose())
+  const requests = []
+  t.mock.method(globalThis, 'fetch', (_, init) => { requests.push(init); return new Promise(() => {}) })
+  const agent = createParentAgent('profile-cancel')
+  const events = [...agent.session.snapshotEvents(), message('Design a new API for this module.')]
+  agent.session.snapshotEvents = () => events
+  await h.runAgentRequest(agent)
+  await nextTick()
+  assert.equal(requests.length, 1)
+  events.push({ type: 'turn/start', data: { turn: 2 } }, message('Compare database migration options.'))
+  await h.runAgentRequest(agent)
+  await nextTick()
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].signal.aborted, true)
+  h.cfg.decisionReminderEnabled = false
+  h.emitVolatileUpdate()
+  assert.equal(requests[1].signal.aborted, true)
+  h.cfg.decisionReminderEnabled = true
+  const other = { id: 'other', session: agent.session }
+  await h.runAgentRequest(other)
+  await nextTick()
+  assert.equal(requests.length, 3, 'same turn key on another agent needs a separate lookup')
+  h.ctx.emit('agent/disposed', { agent: other })
+  assert.equal(requests[2].signal.aborted, true)
+})
+
+test('quick Decision receives only screened sections, constraints and facts; live RPCs expose status and history', async t => {
+  const h = await createHostHarness({ advisorDecisionEnabled: true, decisionCheckDepth: 'quick', decisionApiKey: 'fixture' })
+  t.after(() => h.dispose())
+  const secret = 'ghp_' + 'z'.repeat(32)
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body))
+    return Response.json({ answers: {
+      a1__contextConflict: { type: 'noul', noul: 0.1, confidence: 0.8 },
+      a1__relation: { type: 'choice', choice: 'insufficient', confidence: 0.9,
+        probabilities: { supports: 0.1, contradicts: 0.1, insufficient: 0.8 } },
+      a1__k1: { type: 'noul', noul: 0.98, confidence: 0.9 },
+    } })
+  })
+  const service = h.ctx.get('cielAdvisor')
+  const readiness = await service.decisionCredentialStatus({})
+  assert.equal(readiness.status.source, 'settings')
+  assert.equal(requests.length, 0)
+  const agent = createParentAgent('quick-history')
+  h.setStartActivation(() => finishedRun(sampleAdvice + ' ' + secret))
+  const out = await h.tool.execute({ ...query, constraints: ['No dependencies'], newFacts: ['Node 24'] }, { agent, callId: 'quick' })
+  assert.equal(requests.length, 1)
+  assert.deepEqual(Object.keys(requests[0].questions).sort(), ['a1__contextConflict', 'a1__k1', 'a1__relation'])
+  const blocks = requests[0].input.map(part => JSON.parse(part.text))
+  assert.deepEqual(blocks.map(part => part.block), ['QUESTION', 'CONTEXT', 'CONSTRAINT k1', 'NEW_FACT f1', 'ADVICE a1'])
+  assert.equal(blocks[2].text, 'No dependencies')
+  assert.equal(blocks[3].text, 'Node 24')
+  assert.match(blocks[4].text, /\[REDACTED\]/)
+  assert.ok(!JSON.stringify(requests).includes(secret))
+  assert.equal(out.decision.depth, 'quick')
+  assert.equal(out.decision.status, 'completed')
+  const history = await service.listSessionAdvice({ sessionId: agent.id, limit: 1 })
+  assert.equal(history.items.length, 1)
+  assert.equal(history.items[0].callId, 'tool:quick')
+  assert.equal(history.items[0].hasPreamble, true)
+  assert.equal(history.items[0].conflictCount, 1)
+  assert.equal(history.items[0].decisionStatus, 'completed')
+  const saved = await service.readAdvice({ sessionId: agent.id, callId: history.items[0].callId })
+  assert.equal(saved.advice.recordStatus, 'redacted')
+  assert.deepEqual(saved.advice.decision, out.decision)
+  assert.equal(requests.length, 1)
 })

@@ -1,6 +1,6 @@
 /** Durable advisor records in the native resource/right-sidebar integration.
  * Reads never invoke a model; failures never display a stale successful value. */
-import { advisorDecisionPanel } from './advisor-decision.js'
+import { advisorDecisionPanel, adviceDecisionBlock } from './advisor-decision.js'
 
 export const CIEL_ADVICE = 'ciel-advice'
 const TAB_ID = 'dsh-ciel/sidebar-advice'
@@ -145,10 +145,10 @@ function issueText(issue) {
   return String(issue)
 }
 
-/** The tone of one advisor idea tier. */
+/** The tone of one advisor idea tier. Danger stays reserved for conflicts. */
 function tierTone(tier) {
   switch (tier) {
-    case 'high': return 'danger'
+    case 'high': return 'success'
     case 'mid': return 'warning'
     default: return 'neutral'
   }
@@ -169,6 +169,47 @@ function modelUsageText(usage) {
     }
   }
   return routes.join(' · ')
+}
+
+/** One-line clip for compact pills. */
+function clip(text, max) {
+  const line = String(text === undefined || text === null ? '' : text).replace(/\s+/g, ' ').trim()
+  return line.length <= max ? line : line.slice(0, max - 1) + '…'
+}
+
+/** How many pills stay visible before the switcher collapses. */
+const VISIBLE_PILLS = 5
+// listSessionAdvice returns at most this many rows, not a session total.
+const SESSION_WINDOW_SIZE = 50
+
+/** Human text for one stored Decision status, shared by the switcher pills. */
+const DECISION_STATE_TEXT = {
+  completed: '体检完成',
+  partial: '体检部分完成',
+  skipped: '体检已跳过',
+  error: '体检不可用',
+  cancelled: '体检已取消',
+}
+
+/**
+ * One validated in-session advice summary row, or undefined.
+ *
+ * Only the private, content-free summary fields the Host protocol allows are
+ * kept: advice prose never reaches this shape, so the switcher can never leak
+ * text the record itself redacted.
+ */
+function summaryRow(value) {
+  if (value === null || typeof value !== 'object' || typeof value.callId !== 'string' || value.callId === '') return undefined
+  return {
+    callId: value.callId,
+    kind: value.kind === 'command' ? 'command' : 'tool',
+    createdAt: Number.isFinite(value.createdAt) ? value.createdAt : 0,
+    itemCount: Number.isInteger(value.itemCount) ? value.itemCount : 0,
+    titles: Array.isArray(value.titles) ? value.titles.filter(title => typeof title === 'string') : [],
+    conflictCount: Number.isInteger(value.conflictCount) ? value.conflictCount : 0,
+    hasPreamble: value.hasPreamble === true,
+    decisionStatus: Object.hasOwn(DECISION_STATE_TEXT, value.decisionStatus) ? value.decisionStatus : undefined,
+  }
 }
 
 // ── resource providers ───────────────────────────────────────────────────
@@ -287,16 +328,35 @@ export function createCielSidebar({ React, Tag }) {
     const info = useTabInfo()
     const tab = info.tab
     const parsed = parseCielAddress(tab.contentId)
-    const snapshot = useResource(tab.contentId)
+    const snapshot = useResource(tab.contentId) ?? {}
     const navigation = tab.navigation === undefined || tab.navigation === null ? {} : tab.navigation
     const params = navigation.params !== null && typeof navigation.params === 'object' ? navigation.params : {}
     const revision = Number.isInteger(navigation.revision) ? navigation.revision : 0
-    const focusIndex = Number.isInteger(params.itemIndex) ? params.itemIndex : undefined
+    const focusIndex = Number.isInteger(params.itemIndex) && params.itemIndex >= 0 ? params.itemIndex : undefined
     const focusRef = React.useRef(null)
+    const listSession = parsed?.sessionId ?? ''
+    // The focused idea only exists once an async load has flipped the resource
+    // from `loading` to `live`, so the status and the record id are both part of
+    // the dependency set: a same-tab switch to another record scrolls again.
     React.useEffect(() => {
       const node = focusRef.current
       if (node !== null && node !== undefined && typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'nearest' })
-    }, [revision, focusIndex])
+    }, [revision, focusIndex, snapshot.status, parsed?.recordId])
+    // In-session consultation switcher: one read-only listing per opened record.
+    const [sessionList, setSessionList] = React.useState(null)
+    const [switcherOpen, setSwitcherOpen] = React.useState(false)
+    React.useEffect(() => {
+      const call = installed === null ? undefined : installed.call
+      if (listSession === '' || typeof call !== 'function') return undefined
+      let live = true
+      Promise.resolve().then(() => call('listSessionAdvice', { sessionId: listSession })).then(result => {
+        if (!live) return
+        const rows = result !== null && typeof result === 'object' && result.ok === true && Array.isArray(result.items)
+          ? result.items.map(summaryRow).filter(Boolean) : []
+        setSessionList({ sessionId: listSession, rows })
+      }, () => { if (live) setSessionList({ sessionId: listSession, rows: [] }) })
+      return () => { live = false }
+    }, [listSession, parsed?.recordId])
 
     if (parsed === undefined) return statePanel('malformed', undefined, ['无法解析的资源地址：' + String(tab.contentId)])
     if (snapshot.status === 'failed') return failurePanel(snapshot.failure)
@@ -307,14 +367,27 @@ export function createCielSidebar({ React, Tag }) {
     const items = Array.isArray(advice.items) ? advice.items : []
     const issues = Array.isArray(advice.issues) ? advice.issues : []
     const usage = modelUsageText(advice.modelUsage)
+    const decision = advice.decision ?? advice.jev
+    const legacyDecision = advice.decision === undefined && advice.jev !== undefined
+    const preamble = typeof advice.preamble === 'string' ? advice.preamble.trim() : ''
+    const switcherRows = sessionList !== null && sessionList.sessionId === parsed.sessionId ? sessionList.rows : []
     return h('div', { 'data-ciel-advice': parsed.recordId },
       h('div', { key: 'head', 'data-ciel-advice-head': '' },
         chip(advice.kind === 'command' ? 'info' : 'neutral', advice.kind === 'command' ? '命令' : '工具', 'kind'),
         h('span', { key: 'id', 'data-ciel-advice-id': '' }, parsed.recordId),
         formatTime(advice.createdAt) === '' ? null : h('span', { key: 'time', 'data-ciel-advice-time': '' }, formatTime(advice.createdAt)),
-        usage === '' ? null : h('span', { key: 'usage', 'data-ciel-advice-usage': '' }, '模型：' + usage)),
+        usage === '' ? null : h('span', { key: 'usage', 'data-ciel-advice-usage': '' }, '模型：' + usage),
+        advice.recordStatus === 'redacted' ? chip('warning', '已脱敏保存', 'redacted') : null),
+      // The in-session switcher sits directly under the header, above the
+      // disclaimer, so the user can move between consultations of this session.
+      switcherRows.length > 1
+        ? sessionSwitcher(parsed, switcherRows, switcherOpen, () => setSwitcherOpen(open => !open))
+        : null,
       h('p', { key: 'disclaimer', 'data-ciel-advice-disclaimer': '' }, '以下是顾问的观点与方向，不是核实过的证据；采用前请自行验证。'),
-      advisorDecisionPanel(h, advice.decision ?? advice.jev, { legacy: advice.decision === undefined && advice.jev !== undefined }),
+      preamble === '' ? null : h('div', { key: 'preamble', 'data-ciel-advice-preamble': '', role: 'note', 'aria-label': '顾问声明的知识缺口' },
+        h('strong', { key: 'label' }, '顾问声明的知识缺口'),
+        h('p', { key: 'text' }, preamble)),
+      advisorDecisionPanel(h, decision, { legacy: legacyDecision, itemDetails: items.length > 0 }),
       // Structured ideas when the Host parsed them; the raw reply then lives
       // behind one collapsed disclosure instead of repeating the full text.
       items.length === 0
@@ -329,11 +402,16 @@ export function createCielSidebar({ React, Tag }) {
             ...(focused ? { 'data-ciel-focus': '', ref: focusRef } : {}),
           },
             h('div', { key: 'head', 'data-ciel-advice-item-head': '' },
+              h('span', { key: 'index', 'data-ciel-advice-item-index': '' }, String(index + 1)),
               chip(tierTone(idea.tier), String(idea.tier === undefined ? 'idea' : idea.tier), 'tier'),
               h('span', { key: 'title', 'data-ciel-advice-item-title': '' }, String(idea.title === undefined ? '' : idea.title))),
             idea.framing === undefined || idea.framing === '' ? null : h('p', { key: 'framing', 'data-ciel-advice-item-framing': '' }, String(idea.framing)),
             idea.pitfalls === undefined || idea.pitfalls === '' ? null : h('p', { key: 'pitfalls', 'data-ciel-advice-item-pitfalls': '' }, '陷阱：' + String(idea.pitfalls)),
-            idea.verificationTarget === undefined || idea.verificationTarget === '' ? null : h('p', { key: 'verify', 'data-ciel-advice-item-verify': '' }, '验证：' + String(idea.verificationTarget)))
+            idea.verificationTarget === undefined || idea.verificationTarget === '' ? null : h('p', { key: 'verify', 'data-ciel-advice-item-verify': '' }, '验证：' + String(idea.verificationTarget)),
+            // v1 and v2 both carry measurable per-idea evidence; a historical
+            // `jev` record is v1-shaped, so it contributes its relation signal
+            // while the panel above keeps the read-only provenance label.
+            adviceDecisionBlock(h, decision, index, { chip }))
         })),
       items.length === 0 || typeof advice.text !== 'string' || advice.text === ''
         ? null
@@ -342,6 +420,58 @@ export function createCielSidebar({ React, Tag }) {
           h('pre', { key: 'text', 'data-ciel-advice-text': '' }, advice.text)),
       issues.length === 0 ? null : h('ul', { key: 'issues', 'data-ciel-advice-issues': '' },
         ...issues.map((issue, index) => h('li', { key: 's' + index }, issueText(issue)))))
+  }
+
+  /**
+   * Compact pills switching between this session's stored consultations.
+   *
+   * Keep stable chronological numbers. The collapsed window follows the
+   * current consultation, including when it is the newest of many.
+   */
+  function sessionSwitcher(parsed, rows, expanded, onToggle) {
+    const ordered = rows.slice().sort((a, b) => a.createdAt - b.createdAt)
+    const positions = ordered.map((row, index) => ({ row, index }))
+    const currentPosition = ordered.findIndex(row => row.callId === parsed.recordId)
+    const windowed = ordered.length >= SESSION_WINDOW_SIZE
+    const label = windowed ? '最近 ' + ordered.length + ' 条咨询' : '本会话咨询记录（' + ordered.length + '）'
+    const collapsible = ordered.length > VISIBLE_PILLS
+    const start = Math.min(Math.max(0, currentPosition - Math.floor(VISIBLE_PILLS / 2)), Math.max(0, ordered.length - VISIBLE_PILLS))
+    const shown = expanded ? positions : positions.slice(start, start + VISIBLE_PILLS)
+    const hidden = ordered.length - shown.length
+    const toggle = collapsible ? h('button', {
+      key: 'toggle', type: 'button', 'data-ciel-session-advice-toggle': '',
+      'aria-expanded': hidden === 0 ? 'true' : 'false',
+      onClick: () => onToggle(),
+    }, hidden === 0 ? '收起' : windowed ? '展开' + label : '展开全部（' + ordered.length + '）') : null
+    return h('nav', { key: 'switcher', 'data-ciel-session-advice': '', 'aria-label': windowed ? label : '本会话咨询记录' },
+      h('span', { key: 'label', 'data-ciel-session-advice-label': '' }, label),
+      h('div', { key: 'pills', 'data-ciel-session-advice-pills': '' },
+        // Keep an older open record outside the window's counts and numbering.
+        currentPosition < 0 ? h('span', {
+          key: parsed.recordId, 'data-ciel-session-advice-pill': parsed.recordId,
+          'aria-current': 'true', 'data-ciel-current': '',
+        }, windowed ? '当前记录（不在最近 ' + ordered.length + ' 条内）' : '当前记录（不在列表中）') : null,
+        ...shown.map(({ row, index }) => {
+          const current = row.callId === parsed.recordId
+          const title = clip(row.titles[0] || '', 18)
+          const position = windowed ? label + '中的第 ' + (index + 1) + ' 条' : '第 ' + (index + 1) + ' 次咨询'
+          const detail = [position, formatTime(row.createdAt), row.itemCount + ' 条建议',
+            row.conflictCount > 0 ? row.conflictCount + ' 条背景/约束冲突' : '',
+            row.hasPreamble ? '含知识缺口声明' : '',
+            row.decisionStatus === undefined ? '' : DECISION_STATE_TEXT[row.decisionStatus],
+            ...row.titles.slice(0, 3)].filter(Boolean).join(' · ')
+          return h('button', {
+            key: row.callId, type: 'button', 'data-ciel-session-advice-pill': row.callId,
+            ...(current ? { 'aria-current': 'true', 'data-ciel-current': '' } : {}),
+            title: detail, 'aria-label': detail,
+            onClick: () => { if (!current) openAdvice(parsed.sessionId, row.callId) },
+          },
+            h('span', { key: 'n', 'data-ciel-session-advice-n': '' }, (windowed ? '近期 #' : '#') + (index + 1)),
+            title === '' ? null : h('span', { key: 't', 'data-ciel-session-advice-title': '' }, title),
+            row.hasPreamble ? h('span', { key: 'p', 'data-ciel-session-advice-preamble-flag': '', title: '此条咨询标注了知识缺口' }, '缺口') : null,
+            row.conflictCount > 0 ? h('span', { key: 'c', 'data-ciel-session-advice-conflict': '' }, '冲突 ' + row.conflictCount) : null)
+        })),
+      toggle)
   }
 
   // ── install / dispose ──────────────────────────────────────────────────
@@ -373,7 +503,7 @@ export function createCielSidebar({ React, Tag }) {
     const call = depsIn.call
     if (typeof call !== 'function') throw new TypeError('createCielSidebar: install requires call(method, request)')
     const cleanups = []
-    const record = { ctx, cleanups, uninstall: undefined }
+    const record = { ctx, cleanups, call, uninstall: undefined }
     const uninstall = () => {
       if (installed !== record) return
       installed = null

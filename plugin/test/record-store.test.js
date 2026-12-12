@@ -1,6 +1,8 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import fs from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { link, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -8,6 +10,7 @@ import {
   RECORD_MAX_FILE_BYTES,
   RECORD_SCHEMA_VERSION,
   RecordStoreError,
+  listSessionRecords,
   readRecord,
   recordRoot,
   writeRecord,
@@ -98,8 +101,26 @@ test('records live at hashed filenames and never expose the opaque id as a path'
   assert.deepEqual(await readRecord('calls', sessionId, slashId, { home }), { b: 2 })
 })
 
-test('directory mode is 0700 and record file mode is 0600', { skip: process.platform === 'win32' }, async () => {
+test('directory mode is 0700 and record file mode is 0600', async t => {
   const home = await tempHome()
+  if (process.platform === 'win32') {
+    // Windows ignores POSIX permission bits. Observe the actual create requests instead.
+    const mkdirSpy = t.mock.method(fs, 'mkdir')
+    const openSpy = t.mock.method(fs, 'open')
+    syncBuiltinESMExports()
+    try {
+      await writeRecord('advice', 'sess-mode', 'k', { ok: 1 }, { home })
+      const modes = mkdirSpy.mock.calls.filter(call => call.arguments[0].startsWith(home)).map(call => call.arguments[1].mode)
+      assert.deepEqual(modes, Array(5).fill(0o700))
+      const created = openSpy.mock.calls.find(call => call.arguments[0].startsWith(home))
+      assert.deepEqual(created.arguments.slice(1), ['wx', 0o600])
+    } finally {
+      openSpy.mock.restore()
+      mkdirSpy.mock.restore()
+      syncBuiltinESMExports()
+    }
+    return
+  }
   await writeRecord('advice', 'sess-mode', 'k', { ok: 1 }, { home })
   assert.equal((await stat(join(home, 'ciel'))).mode & 0o777, 0o700)
   assert.equal((await stat(join(home, 'ciel', 'v1'))).mode & 0o777, 0o700)
@@ -239,6 +260,37 @@ test('a file larger than the per-file bound is refused before parsing', async ()
   await expectCode('CIEL_RECORD_TOO_LARGE', () => readRecord('advice', 'sess-too-big', 'huge', { home }))
 })
 
+test('publication crosses the commit fence once even when Windows retries rename', async t => {
+  const home = await tempHome()
+  const target = recordPath(home, 'advice', 's', 'key')
+  let attempts = 0, commits = 0
+  const rename = fs.rename
+  const mock = t.mock.method(fs, 'rename', async (from, to) => {
+    if (to === target && ++attempts === 1 && process.platform === 'win32') throw Object.assign(new Error('locked'), { code: 'EPERM' })
+    return rename(from, to)
+  })
+  syncBuiltinESMExports()
+  try {
+    await writeRecord('advice', 's', 'key', 42, { home, beforeCommit() {
+      assert.equal(++commits, 1, 'beginCommit is not reentrant')
+    } })
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal(attempts, process.platform === 'win32' ? 2 : 1)
+  assert.equal(commits, 1)
+  assert.equal(await readRecord('advice', 's', 'key', { home }), 42)
+})
+
+test('a rejected publication leaves the previous record and no temporary file', async () => {
+  const home = await tempHome()
+  await writeRecord('advice', 's', 'key', 1, { home })
+  await assert.rejects(writeRecord('advice', 's', 'key', 2, { home, beforeCommit() { throw new Error('cancelled') } }), /cancelled/)
+  assert.equal(await readRecord('advice', 's', 'key', { home }), 1)
+  assert.deepEqual(await readdir(join(recordRoot(home), 'advice', 's')), [fileNameFor('key')])
+})
+
 test('concurrent same-key writes settle on one complete record with no temp files', async () => {
   const home = await tempHome()
   await Promise.all(Array.from({ length: 20 }, (_, index) =>
@@ -250,30 +302,104 @@ test('concurrent same-key writes settle on one complete record with no temp file
   assert.equal(names.filter((name) => name.startsWith('.tmp-')).length, 0)
 })
 
-test('symlinked record files and directories are refused', { skip: process.platform === 'win32' }, async () => {
+test('symlinked record files and directories are refused', async t => {
   const home = await tempHome()
   await writeRecord('advice', 'sess-sym', 'real', { ok: 1 }, { home })
   const target = join(home, 'outside.json')
   await writeFile(target, JSON.stringify({ schemaVersion: 1, kind: 'advice', sessionId: 'sess-sym', id: 'link', value: { pwned: true } }))
   const linkPath = recordPath(home, 'advice', 'sess-sym', 'link')
-  await symlink(target, linkPath)
-  await expectCode('CIEL_RECORD_UNSAFE_PATH', () => readRecord('advice', 'sess-sym', 'link', { home }))
+  try {
+    await symlink(target, linkPath)
+  } catch (error) {
+    // Without SeCreateSymbolicLinkPrivilege, use a junction at the record name.
+    if (process.platform !== 'win32' || error.code !== 'EPERM') throw error
+    const outside = join(home, 'outside')
+    await mkdir(outside)
+    await symlink(outside, linkPath, 'junction')
+  }
+  const openSpy = t.mock.method(fs, 'open')
+  syncBuiltinESMExports()
+  try {
+    await expectCode('CIEL_RECORD_UNSAFE_PATH', () => readRecord('advice', 'sess-sym', 'link', { home }))
+    if (!fs.constants.O_NOFOLLOW) {
+      assert.ok(!openSpy.mock.calls.some(call => call.arguments[0] === linkPath), 'reject links before opening on Windows')
+    }
+  } finally {
+    openSpy.mock.restore()
+    syncBuiltinESMExports()
+  }
   await expectCode('CIEL_RECORD_UNSAFE_PATH', () => writeRecord('advice', 'sess-sym', 'link', { x: 1 }, { home }))
+  assert.deepEqual(await listSessionRecords('advice', 'sess-sym', { home }), [{ id: 'real', value: { ok: 1 } }])
 
   const home2 = await tempHome()
   const outsideDir = join(home2, 'outside-dir')
   await mkdir(outsideDir, { recursive: true })
   await mkdir(join(home2, 'ciel'), { recursive: true, mode: 0o700 })
-  await symlink(outsideDir, join(home2, 'ciel', 'v1'))
+  await symlink(outsideDir, join(home2, 'ciel', 'v1'), process.platform === 'win32' ? 'junction' : 'dir')
   await expectCode('CIEL_RECORD_UNSAFE_PATH', () => readRecord('advice', 'sess', 'id', { home: home2 }))
   await expectCode('CIEL_RECORD_UNSAFE_PATH', () => writeRecord('advice', 'sess', 'id', 1, { home: home2 }))
 })
 
-test('hard-linked record files are refused', { skip: process.platform === 'win32' }, async () => {
+test('hard-linked record files are refused', async () => {
   const home = await tempHome()
   await writeRecord('advice', 'sess-hard', 'base', { base: 1 }, { home })
   const source = join(home, 'source.json')
   await writeFile(source, JSON.stringify({ schemaVersion: 1, kind: 'advice', sessionId: 'sess-hard', id: 'hard', value: { linked: true } }))
   await link(source, recordPath(home, 'advice', 'sess-hard', 'hard'))
   await expectCode('CIEL_RECORD_UNSAFE_PATH', () => readRecord('advice', 'sess-hard', 'hard', { home }))
+  assert.deepEqual(await listSessionRecords('advice', 'sess-hard', { home }), [{ id: 'base', value: { base: 1 } }])
+})
+
+test('listing validates identity and does not create the store or follow a directory junction', async () => {
+  const home = await tempHome()
+  await expectCode('CIEL_RECORD_INVALID_KIND', () => listSessionRecords('unknown', 's', { home }))
+  await expectCode('CIEL_RECORD_INVALID_SESSION', () => listSessionRecords('advice', '../s', { home }))
+  await expectCode('CIEL_RECORD_INVALID_HOME', () => listSessionRecords('advice', 's', { home: null }))
+  assert.deepEqual(await listSessionRecords('advice', 's', { home }), [])
+  assert.equal(await exists(recordRoot(home)), false)
+  const outside = join(home, 'outside')
+  await mkdir(outside)
+  await symlink(outside, join(home, 'ciel'), process.platform === 'win32' ? 'junction' : 'dir')
+  await expectCode('CIEL_RECORD_UNSAFE_PATH', () => listSessionRecords('advice', 's', { home }))
+})
+
+test('listing skips corrupt, oversized, mismatched, invalid-id, temporary and foreign records independently', async () => {
+  const home = await tempHome()
+  const dir = join(recordRoot(home), 'advice', 's')
+  await writeRecord('advice', 's', 'ok', { createdAt: 1 }, { home })
+  await writeRecord('advice', 's', 'no-date', null, { home })
+  await writeRecord('advice', 'other', 'foreign', true, { home })
+  await writeRecord('calls', 's', 'tool:x', true, { home })
+  const envelope = (id, extra = {}) => JSON.stringify({ schemaVersion: 1, kind: 'advice', sessionId: 's', id, value: { createdAt: 2 }, ...extra })
+  for (const [id, body] of [
+    ['empty', ''], ['broken', '{'], ['version', envelope('version', { schemaVersion: 2 })],
+    ['large', envelope('large', { value: 'x'.repeat(RECORD_MAX_FILE_BYTES) })],
+    ['wrong', envelope('other')], ['no-value', envelope('no-value', { value: undefined })],
+    ['kind', envelope('kind', { kind: 'calls' })], ['session', envelope('session', { sessionId: 'other' })],
+    ['bad\0id', envelope('bad\0id')],
+  ]) await writeFile(join(dir, fileNameFor(id)), body)
+  await writeFile(join(dir, '.tmp-test.json'), envelope('tmp'))
+  assert.deepEqual(await listSessionRecords('advice', 's', { home }), [
+    { id: 'ok', value: { createdAt: 1 } }, { id: 'no-date', value: null },
+  ])
+  assert.deepEqual(await listSessionRecords('calls', 's', { home }), [{ id: 'tool:x', value: true }])
+})
+
+test('listing ranks the whole directory before clamping limit, including after the first 1000 hashes', async () => {
+  const home = await tempHome()
+  const dir = join(recordRoot(home), 'calls', 's')
+  await mkdir(dir, { recursive: true })
+  const ids = Array.from({ length: 1001 }, (_, i) => 'tool:' + i)
+    .sort((a, b) => fileNameFor(a) < fileNameFor(b) ? -1 : 1)
+  for (let i = 0; i < ids.length; i += 32) {
+    await Promise.all(ids.slice(i, i + 32).map((id, j) => writeFile(join(dir, fileNameFor(id)), JSON.stringify({
+      schemaVersion: 1, kind: 'calls', sessionId: 's', id, value: { createdAt: i + j },
+    }))))
+  }
+  const rows = await listSessionRecords('calls', 's', { home, limit: 99 })
+  assert.equal(rows.length, 50)
+  assert.deepEqual(rows.map(row => row.id), ids.slice(-50).reverse())
+  const small = await tempHome()
+  for (const id of ['a', 'b']) await writeRecord('advice', 's', id, { createdAt: 5 }, { home: small })
+  assert.deepEqual(await listSessionRecords('advice', 's', { home: small, limit: 0 }), [{ id: 'a', value: { createdAt: 5 } }])
 })

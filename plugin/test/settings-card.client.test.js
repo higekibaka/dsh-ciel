@@ -1,10 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { loadClientFactory } from './advisor-ui.harness.js'
+import { loadClientFactory, flush } from './advisor-ui.harness.js'
 
-const DEFAULTS = { provider: 'kimi-coding', model: 'kimi-for-coding', maxTokens: 4096, maxCallsPerTurn: 3, requireExploration: true, enforceFollowupGap: true, planReminderEnabled: true, reasoningEffort: 'provider', guidanceEnabled: true, enabled: true, advisorDecisionEnabled: false, advisorTimeoutSeconds: 180, decisionApiKey: '', decisionEndpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions', decisionModel: 'gemini-decision-1' }
+const DEFAULTS = { provider: 'kimi-coding', model: 'kimi-for-coding', maxTokens: 4096, maxCallsPerTurn: 3, requireExploration: true, enforceFollowupGap: true, planReminderEnabled: true, reasoningEffort: 'provider', guidanceEnabled: true, enabled: true, advisorDecisionEnabled: false, advisorTimeoutSeconds: 180, decisionApiKey: '', decisionEndpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions', decisionModel: 'gemini-decision-1', explorationScope: 'session', decisionCheckDepth: 'standard', decisionTimeoutSeconds: 10, decisionReminderEnabled: false, decisionEffortRoutingEnabled: false }
 
-function settingsCard(overrides = {}) {
+function settingsCard(overrides = {}, api) {
+  const effects = []
+  const unmount = () => { for (const effect of effects.splice(0)) effect?.cleanup?.() }
   let state = []
   let cursor = 0
   let revision = 0
@@ -20,13 +22,19 @@ function settingsCard(overrides = {}) {
       if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
       return [state[i], (value) => { state[i] = typeof value === 'function' ? value(state[i]) : value }]
     },
-    useEffect() {},
+    useEffect(fn, deps) {
+      const i = cursor++
+      if (!api || effects[i]?.deps?.every((v, j) => Object.is(v, deps[j]))) return
+      effects[i]?.cleanup?.()
+      effects[i] = { deps, run: fn }
+    },
   }
   const plugin = loadClientFactory().factory(React)
   const value = { ...DEFAULTS, ...overrides }
   const user = { ...overrides }
   const writes = []
   const cleanups = []
+  const remote = { $mount: async () => () => {} }
   plugin.apply({
     settingsScope: { bind: () => ({
       getSnapshot: () => ({ status: 'ready', writable, value: Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'decisionApiKey')), user: Object.fromEntries(Object.entries(user).filter(([key]) => key !== 'decisionApiKey')), revision,
@@ -45,7 +53,7 @@ function settingsCard(overrides = {}) {
         if (loseResponse) { loseResponse = false; throw new Error('synthetic lost response') }
       },
     }) },
-    on: () => () => {}, get: () => undefined,
+    on: () => () => {}, get: name => name === 'remote' ? remote : name === 'remote.cielAdvisor' ? api : undefined,
     slots: { inject(name, register) { if (name === 'plugins.bundle.config' || name === 'settings.plugin.item') register() }, register(def) { registrations.push(def); return () => {} } },
     effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
   })
@@ -56,9 +64,14 @@ function settingsCard(overrides = {}) {
     legacyHost() { legacy = true },
     readOnly() { writable = false },
     externalEdit(key, next) { value[key] = next; revision++ },
-    remount() { state = []; cursor = 0 },
-    render() { cursor = 0; return plugin.__test.CielSettingsSection() },
-    dispose() { cleanups.forEach((fn) => fn()) },
+    remount() { unmount(); state = []; cursor = 0 },
+    render() {
+      cursor = 0
+      const tree = plugin.__test.CielSettingsSection()
+      for (const effect of effects) if (effect?.run) { effect.cleanup = effect.run(); delete effect.run }
+      return tree
+    },
+    dispose() { unmount(); cleanups.forEach((fn) => fn()) },
   }
 }
 
@@ -343,8 +356,8 @@ test('numeric reset stages a renderable default, can discard, and only unsets on
 test('model route groups preserve their labels, defaults, catalog choices, and custom effort', (t) => {
   const rt = settingsCard(); t.after(() => rt.dispose())
   let tree = open(rt)
-  const advisor = nodes(tree).find((n) => n.type === 'button' && text(n).includes('顾问管道'))
-  advisor.props.onClick()
+  const advisor = nodes(tree).find((n) => n.type === 'button' && text(n).includes('顾问模型管道'))
+  assert.equal(advisor.props['aria-expanded'], true)
   tree = rt.render()
   assert.equal(input(tree, '提供方路由').props.value, 'kimi-coding')
   assert.equal(input(tree, '顾问模型').props.value, 'kimi-for-coding')
@@ -365,7 +378,7 @@ test('model route groups preserve their labels, defaults, catalog choices, and c
 test('provider change clears a previously staged model reset and saves the new model atomically',async t=>{
  const rt=settingsCard({model:'custom-old'});t.after(()=>rt.dispose())
  rt.api.getSettingsEditor().set('catalog',{status:'ready',groups:[{id:'kimi-coding',models:[{id:'kimi-for-coding'}]},{id:'google',models:[{id:'gemini-4-hydrogen',name:'Gemini'}]}]})
- let tree=open(rt);nodes(tree).find(n=>n.type==='button'&&text(n).startsWith('顾问管道')).props.onClick();tree=rt.render()
+ let tree=open(rt)
  const modelField=nodes(tree).find(n=>n.props['data-ciel-setting']==='model');button(modelField,'重置').props.onClick()
  tree=rt.render();input(tree,'提供方路由').props.onChange({target:{value:'google'}})
  await button(rt.render(),'保存').props.onClick()
@@ -383,9 +396,11 @@ test('settings groups link aria-controls, repeated actions carry contextual labe
   assert.equal(resetBtn.props['aria-label'], '重置每个代理回合最多咨询几次')
   assert.equal(resetBtn.props.title, '重置每个代理回合最多咨询几次')
   assert.equal(input(tree, '每个代理回合最多咨询几次').props.placeholder, '3')
-  const groupToggle = nodes(tree).find(n => n.type === 'button' && text(n).startsWith('顾问管道'))
+  const groupToggle = nodes(tree).find(n => n.type === 'button' && text(n).startsWith('顾问模型管道'))
   assert.equal(groupToggle.props['aria-controls'], 'ciel-group-advisor')
   groupToggle.props.onClick()
+  assert.equal(input(rt.render(), '顾问模型'), undefined)
+  nodes(rt.render()).find(n => n.props['aria-controls'] === 'ciel-group-advisor').props.onClick()
   rt.api.getSettingsEditor().set('catalog', { status: 'unavailable', groups: [] })
   tree = rt.render()
   assert.ok(nodes(tree).some(n => n.props.id === 'ciel-group-advisor'))
@@ -395,5 +410,121 @@ test('settings groups link aria-controls, repeated actions carry contextual labe
   const clearSecret = button(tree, '清除密钥覆盖')
   assert.equal(clearSecret.props['aria-label'], '清除Gemini API Key覆盖')
   assert.equal(clearSecret.props.title, '清除Gemini API Key覆盖')
+})
+
+const byKey = (tree, key) => nodes(tree).find(n => n.props.id === 'ciel-setting-' + key)
+const change = (rt, key, value) => byKey(rt.render(), key).props.onChange({ target: { value } })
+const status = (source = 'none', extra = {}) => ({ ok: true, status: {
+  source, configured: !['none', 'custom-missing-key'].includes(source), officialEndpoint: source !== 'custom-missing-key',
+  endpointValid: true, modelValid: true, keyFormatValid: true, ...extra,
+} })
+
+test('four groups, staged select overrides, linked routing and live gate count', async t => {
+  const rt = settingsCard({ explorationScope: 'turn' }); t.after(() => rt.dispose())
+  const groups = () => nodes(rt.render()).filter(n => n.props['data-ciel-settings-group-head'] === '')
+  assert.deepEqual(groups().map(n => n.props['aria-expanded']), [true, true, true, false])
+  assert.deepEqual(groups().map(n => n.props['aria-controls']), ['common', 'advisor', 'decisionApi', 'advanced'].map(k => 'ciel-group-' + k))
+  assert.match(text(groups()[3]), /上限 4096 tokens · 已开 4[/]4 项门禁/)
+  groups()[3].props.onClick()
+  change(rt, 'maxTokens', '1000'); byKey(rt.render(), 'requireExploration').props.onClick()
+  groups()[3].props.onClick()
+  assert.match(text(groups()[3]), /上限 1000 tokens · 已开 3[/]4 项门禁/)
+  button(rt.render(), '放弃').props.onClick()
+  for (const [key, options] of [['explorationScope', ['session', 'turn']], ['decisionCheckDepth', ['standard', 'quick']]]) {
+    const tree = rt.render(), select = byKey(tree, key)
+    assert.equal(select.type, 'select')
+    assert.deepEqual(nodes(select).filter(n => n.type === 'option').map(n => n.props.value), options)
+    const help = nodes(tree).find(n => n.props.id === select.props['aria-describedby'])
+    assert.ok(nodes(help).some(n => n.type === 'details'))
+  }
+  const field = () => nodes(rt.render()).find(n => n.props['data-ciel-setting'] === 'explorationScope')
+  assert.match(text(field()), /已覆盖/)
+  button(field(), '重置').props.onClick()
+  assert.equal(field().props['data-dirty'], true)
+  assert.equal(byKey(rt.render(), 'explorationScope').props.value, 'session')
+  change(rt, 'decisionCheckDepth', 'quick')
+  byKey(rt.render(), 'decisionEffortRoutingEnabled').props.onClick()
+  assert.match(text(rt.render()), /需同时开启.*咨询前语义规划提醒/)
+  byKey(rt.render(), 'decisionReminderEnabled').props.onClick()
+  assert.doesNotMatch(text(rt.render()), /需同时开启/)
+  assert.match(text(rt.render()), /独立外发开关.*最新用户消息的原文.*6000.*任务摘要/s)
+  for (const bad of ['1', '31', '2.5', '']) {
+    change(rt, 'decisionTimeoutSeconds', bad)
+    assert.equal(button(rt.render(), '保存').props.disabled, true)
+  }
+  change(rt, 'decisionTimeoutSeconds', '2'); rt.remount()
+  assert.equal(byKey(rt.render(), 'decisionCheckDepth').props.value, 'quick')
+  await button(rt.render(), '保存').props.onClick()
+  assert.deepEqual(rt.writes, [['unset','explorationScope'], ['set','decisionEffortRoutingEnabled',true], ['set','decisionCheckDepth','quick'], ['set','decisionReminderEnabled',true], ['set','decisionTimeoutSeconds',2]])
+  assert.equal(rt.mutations.length, 1)
+})
+
+test('credential check only reads saved settings on mount, manual refresh and successful save', async t => {
+  let response = status(), reads = []
+  const rt = settingsCard({ decisionReminderEnabled: true }, { decisionCredentialStatus: req => { reads.push(req); return response } })
+  t.after(() => rt.dispose())
+  rt.render(); await flush()
+  const warning = () => nodes(rt.render()).find(n => n.props['data-ciel-credential-warning'] === '')
+  assert.ok(warning()); assert.match(text(rt.render()), /未检测到 Gemini 密钥/)
+  change(rt, 'provider', 'draft-route'); change(rt, 'decisionApiKey', 'fixture-replacement')
+  assert.equal(warning(), undefined)
+  const header = () => text(nodes(rt.render()).find(n => n.type === 'header'))
+  assert.match(header(), /kimi-coding.*kimi-for-coding/)
+  assert.doesNotMatch(header(), /draft-route|fixture-replacement/)
+  assert.match(text(rt.render()), /保存后重新检测/)
+  assert.deepEqual(reads, [{}])
+  response = status('settings')
+  await button(rt.render(), '保存').props.onClick(); await flush()
+  assert.equal(reads.length, 2); assert.match(header(), /draft-route.*密钥就绪 · 设置覆盖/)
+  assert.doesNotMatch(JSON.stringify(rt.render()), /fixture-replacement/)
+  for (const [source, label, extra] of [
+    ['credentials', 'DSH 凭据仓'], ['launchEnvironment', '启动环境'], ['environment', '环境变量'],
+    ['custom-missing-key', '自定义接口需填专属密钥'], ['settings', '密钥格式无效', { configured: false, keyFormatValid: false }],
+    ['settings', '接口地址无效', { configured: false, endpointValid: false }], ['settings', '模型 ID 无效', { configured: false, modelValid: false }],
+  ]) {
+    response = status(source, extra)
+    button(rt.render(), '刷新检测').props.onClick(); await flush()
+    assert.ok(header().includes(label), header())
+    assert.equal(Boolean(warning()), !response.status.configured)
+  }
+  assert.deepEqual(reads, Array.from({ length: 9 }, () => ({})))
+  response = { ok: false, error: 'fixture-private-error' }
+  button(rt.render(), '刷新检测').props.onClick(); await flush()
+  assert.doesNotMatch(text(rt.render()), /fixture-private-error/)
+  assert.match(header(), /检测暂不可用/)
+  change(rt, 'decisionTimeoutSeconds', '30'); rt.refuseWrites()
+  await button(rt.render(), '保存').props.onClick(); await flush()
+  assert.equal(reads.length, 10)
+})
+
+test('a late mount check cannot overwrite credentials rechecked after save', async t => {
+  let release, calls = 0
+  const rt = settingsCard({}, { decisionCredentialStatus: () => ++calls === 1
+    ? new Promise(resolve => { release = resolve }) : status('credentials') })
+  t.after(() => rt.dispose())
+  rt.render(); await flush()
+  assert.equal(button(rt.render(), '刷新检测').props.disabled, true)
+  byKey(rt.render(), 'advisorDecisionEnabled').props.onClick()
+  await button(rt.render(), '保存').props.onClick(); await flush()
+  release(status()); await flush()
+  assert.equal(calls, 2)
+  assert.match(text(rt.render()), /密钥就绪 · DSH 凭据仓/)
+  assert.doesNotMatch(text(rt.render()), /未检测到 Gemini 密钥/)
+  rt.remount(); rt.render(); await flush()
+  assert.equal(calls, 3)
+})
+
+test('unused pre-consultation requests and pending shutdown are visible before saving', t => {
+  const rt = settingsCard({ enabled: true, planReminderEnabled: false, decisionReminderEnabled: true })
+  t.after(() => rt.dispose())
+  assert.match(text(rt.render()), /不会使用任务画像，但仍可能外发消息/)
+  byKey(rt.render(), 'decisionEffortRoutingEnabled').props.onClick()
+  assert.doesNotMatch(text(rt.render()), /不会使用任务画像/)
+  change(rt, 'reasoningEffort', 'low')
+  assert.match(text(rt.render()), /不会使用任务画像/)
+  byKey(rt.render(), 'enabled').props.onClick()
+  assert.match(text(rt.render()), /保存后将停用 Ciel 并取消正在进行的请求/)
+  const master = nodes(rt.render()).find(n => n.props['data-ciel-settings-enabled'] === '')
+  assert.ok(button(master, '重置'))
 })
 

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   validDecisionEndpoint, decisionConnection, resolveDecisionConnection,
-  DECISION_ENDPOINT, DECISION_MODEL,
+  DECISION_ENDPOINT, DECISION_MODEL, inspectDecisionCredentialStatus,
 } from '../decision-config.js'
 
 test('validDecisionEndpoint accepts valid HTTPS URIs and rejects deviations', () => {
@@ -103,4 +103,67 @@ test('resolveDecisionConnection never falls through to the environment when the 
   assert.equal(result.apiKey, '')
   assert.equal(result.endpoint, DECISION_ENDPOINT)
   assert.equal(result.model, DECISION_MODEL)
+})
+
+async function verifyResolution(config, options, source, matched, flags = {}) {
+  const expected = { officialEndpoint: true, endpointValid: true, modelValid: true, keyFormatValid: true, ...flags, source }
+  expected.configured = !!matched && expected.endpointValid && expected.modelValid && expected.keyFormatValid
+  assert.deepEqual(await inspectDecisionCredentialStatus(config, options), expected)
+  assert.deepEqual(await resolveDecisionConnection(config, options), {
+    endpoint: config.decisionEndpoint ?? DECISION_ENDPOINT,
+    model: config.decisionModel ?? DECISION_MODEL,
+    apiKey: matched,
+  })
+}
+
+test('credential status reports exactly six non-secret fields and matches runtime precedence', async () => {
+  const reads = []
+  const env = { GEMINI_API_KEY: 'first', GOOGLE_API_KEY: 'second' }
+  const host = {
+    credentials: { async resolve(name) { reads.push(name); return { value: name.startsWith('GOOGLE') ? ' store ' : ' ' } } },
+    launchEnvironment: { get(name) { reads.push(name); return { value: name.startsWith('GOOGLE') ? ' launch ' : undefined } } },
+  }
+  const options = { ctx: { get: name => host[name] }, env }
+  const proxy = { decisionEndpoint: 'https://custom.test/v1beta/decisions' }
+  await verifyResolution({ decisionApiKey: ' saved ' }, options, 'settings', 'saved')
+  await verifyResolution({ ...proxy, decisionApiKey: '  ' }, options, 'custom-missing-key', '', { officialEndpoint: false })
+  await verifyResolution({ ...proxy, decisionApiKey: 'own' }, options, 'settings', 'own', { officialEndpoint: false })
+  assert.deepEqual(reads, [])
+  await verifyResolution({}, options, 'credentials', 'store')
+  assert.deepEqual(reads.splice(0), ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'])
+  delete host.credentials
+  await verifyResolution({}, options, 'launchEnvironment', 'launch')
+  assert.deepEqual(reads.splice(0), ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY'])
+  delete host.launchEnvironment
+  await verifyResolution({}, options, 'environment', 'first')
+  env.GEMINI_API_KEY = '  '
+  await verifyResolution({}, options, 'environment', 'second')
+  await verifyResolution({}, { env: {} }, 'none', '')
+})
+
+test('credential status never substitutes another key for an invalid nonempty match', async () => {
+  const env = { GEMINI_API_KEY: 'usable' }
+  const bad = { keyFormatValid: false }
+  await verifyResolution({ decisionApiKey: 'bad key' }, { env }, 'settings', 'bad key', bad)
+  const ctx = { get: name => name === 'credentials' ? { resolve: () => ({ value: 'bad key' }) } : undefined }
+  await verifyResolution({}, { ctx, env }, 'credentials', 'bad key', bad)
+  await verifyResolution({ decisionModel: 'bad model' }, { env }, 'environment', 'usable', { modelValid: false })
+  await verifyResolution({ decisionEndpoint: 'http://invalid.test' }, { env }, 'custom-missing-key', '', { officialEndpoint: false, endpointValid: false })
+  await verifyResolution({}, { env: { GOOGLE_API_KEY: 'x'.repeat(4097) } }, 'environment', 'x'.repeat(4097), bad)
+})
+
+test('throwing host or environment reads fail closed for both status and actual connection', async () => {
+  const fail = () => { throw new Error('private host diagnostic') }
+  for (const ctx of [
+    { get: fail },
+    { get: () => ({ get resolve() { return fail() } }) },
+    { get: () => ({ resolve: async name => name.startsWith('GOOGLE') ? fail() : undefined }) },
+    { get: name => name === 'launchEnvironment' ? { get: fail } : undefined },
+  ]) {
+    let reads = 0
+    const env = { get GEMINI_API_KEY() { reads++; return 'must-not-use' } }
+    await verifyResolution({}, { ctx, env }, 'none', '')
+    assert.equal(reads, 0)
+  }
+  await verifyResolution({}, { env: { get GEMINI_API_KEY() { return fail() } } }, 'none', '')
 })

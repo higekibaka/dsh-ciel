@@ -41,3 +41,26 @@ test('the Typert protocol loads one instance with the same exported classes', as
   assert.equal(record.module.TypertRemoteService, hostTypertProtocol().TypertRemoteService)
   assert.ok(describeHostModule(TYPERT).source.length > 0)
 })
+
+test('all twenty advisor settings use the host volatile schema and preserve default values', () => {
+  const defaults = {
+    enabled: true, advisorTimeoutSeconds: 180, provider: 'kimi-coding', model: 'kimi-for-coding',
+    maxTokens: 4096, maxCallsPerTurn: 3, requireExploration: true, enforceFollowupGap: true,
+    planReminderEnabled: true, reasoningEffort: 'provider', guidanceEnabled: true,
+    decisionApiKey: undefined, decisionEndpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions',
+    decisionModel: 'gemini-decision-1', advisorDecisionEnabled: false, explorationScope: 'session',
+    decisionCheckDepth: 'standard', decisionTimeoutSeconds: 10, decisionReminderEnabled: false,
+    decisionEffortRoutingEnabled: false,
+  }
+  assert.deepEqual(Object.keys(Config.dict).sort(), Object.keys(defaults).sort())
+  const cfg = Config({})
+  for (const [key, value] of Object.entries(defaults)) {
+    assert.equal(Config.dict[key].meta.volatile, true, key)
+    assert.equal(cfg[key].get(), value, key)
+  }
+  for (const seconds of [2, 30]) assert.doesNotThrow(() => Config({ decisionTimeoutSeconds: seconds }))
+  for (const seconds of [1, 2.5, 31]) assert.throws(() => Config({ decisionTimeoutSeconds: seconds }))
+  assert.doesNotThrow(() => Config({ explorationScope: 'turn', decisionCheckDepth: 'quick' }))
+  assert.throws(() => Config({ explorationScope: 'step' }))
+  assert.throws(() => Config({ decisionCheckDepth: 'full' }))
+})

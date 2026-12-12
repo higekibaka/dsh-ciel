@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto'
 import { hostSchemastery } from './runtime.js'
 import { ADVISOR_METHODS, advisorInvocation, ADVISOR_DECISION_SCHEMA } from './advisor-protocol.js'
 import { createAdvisorOperation } from './advisor-operation.js'
-import { detectSensitiveText } from './sensitive-text.js'
-import { prepareAdvisorDecision, checkAdvisorWithDecision, renderAdvisorDecision } from './decision-advisor.js'
+import { detectSensitiveText, redactSensitiveText } from './sensitive-text.js'
+import { prepareAdvisorDecision, checkAdvisorWithDecision, renderAdvisorDecision, evaluateTurnPlanningProfile } from './decision-advisor.js'
 import { DECISION_MODEL, DECISION_ENDPOINT, DECISION_MODEL_PATTERN, DECISION_KEY_PATTERN, DECISION_ENDPOINT_PATTERN, resolveDecisionConnection } from './decision-config.js'
 import { AdvisorService } from './advisor-service.js'
 import { MODEL_USAGE_SCHEMA, createModelUsage, modelUsageSnapshot, captureModelUsage } from './model-usage.js'
 import { outputText, childErrorDetail, parseAdvisorItems, toolEventView } from './advisor-content.js'
-import { gateFacts, reminderTextFor, createConsultationGate } from './advisor-state.js'
-import { persistCallModelUsage, readCallModelUsage, persistAdvice } from './advisor-repository.js'
+import { gateFacts, currentTurn, reminderTextFor, createConsultationGate } from './advisor-state.js'
+import { advisorRepository, persistCallModelUsage, readCallModelUsage, persistAdvice } from './advisor-repository.js'
 
 /** Cordis plugin name. */
 export const name = 'dsh-ciel'
@@ -97,15 +97,24 @@ const configFields = {
     .description('顾问建议检查的 Gemini Decision 模型 ID；默认 gemini-decision-1，保存后下次检查使用'),
   advisorDecisionEnabled: Schema.boolean().default(false)
     .description('顾问回答后用 Gemini Decisions API 对照本次问题和背景检查建议；将这些内容发送给 Google，产生额外 API 用量。独立开关，默认关闭；仅检查背景一致性，不独立核实事实，不改写建议。关闭取消在途检查'),
+  explorationScope: Schema.union(['session', 'turn']).default('session')
+    .description('首次咨询前的探查范围：session 表示本会话曾完成过有效独立探查即可；turn 表示每个真实代理回合首次咨询前都须先在本回合内完成有效探查'),
+  decisionCheckDepth: Schema.union(['standard', 'quick']).default('standard')
+    .description('Gemini Decision 事后建议体检深度：standard 执行多维原子测量（背景冲突、硬约束对撞、前提支撑、契约违规、验证目标质量与输入反哺）；quick 仅执行轻量背景关系与硬约束核对'),
+  decisionTimeoutSeconds: Schema.number().step(1).min(2).max(30).default(10)
+    .description('单次 Gemini Decision 请求超时上限（秒，2–30），仍受单次咨询总时限约束；超时自动降级并保留顾问原文'),
+  decisionReminderEnabled: Schema.boolean().default(false)
+    .description('独立隐私开关（默认关闭）：新回合启动且满足本地预筛时，后台异步调用 Gemini Decisions API 判断任务是否属于开放设计空间或高不可逆决策，用于抑制机械确定性任务的规划提醒噪音。开启后可能在尚未调用 ask_advisor 时将最新用户消息原文（最多 6,000 字符）发送至所配置的 Decision 接口'),
+  decisionEffortRoutingEnabled: Schema.boolean().default(false)
+    .description('当本回合已通过 Gemini Decision 获得任务复杂度画像时，允许在多约束或高不可逆咨询上自动提升顾问思考深度（未开启咨询前语义提醒或画像未就绪时回退所选思考深度）'),
 }
 const LegacyConfig = Schema.object(configFields)
 export const Config = Schema.object(Object.fromEntries(Object.entries(configFields).map(([key, field]) => [key,
   typeof field.volatile === 'function' ? field.volatile() : field])))
 
 /**
- * ask_advisor keeps the raw prose unchanged. When enabled, the caller model
- * also receives a separately labeled Gemini Decision context check before that
- * prose, while the parsed structure rides tool/result.meta via presentationMeta.
+ * The model gets screened prose plus an optional, separately labeled check.
+ * Parsed structure and persistence status ride tool/result.meta.
  */
 const advisorOutput = {
   schema: {
@@ -128,6 +137,8 @@ const advisorOutput = {
         },
       },
       issues: { type: 'array', items: { type: 'string' } },
+      preamble: { type: 'string' },
+      recordStatus: { type: 'string', enum: ['saved', 'redacted', 'not-saved'] },
       modelUsage: MODEL_USAGE_SCHEMA,
       decision: ADVISOR_DECISION_SCHEMA,
     },
@@ -135,10 +146,127 @@ const advisorOutput = {
     additionalProperties: false,
   },
   render: (_args, value) => [{ type: 'text', text: (value.decision ? renderAdvisorDecision(value.decision) + '\n\n' : '') + value.text }],
-  presentationMeta: (_args, value) => ({ v: 1, items: value.items, issues: value.issues, ...(value.modelUsage ? { modelUsage: modelUsageSnapshot(value.modelUsage) } : {}), ...(value.decision ? { decision: value.decision } : {}) }),
+  presentationMeta: (_args, value) => ({
+    v: 1, items: value.items, issues: value.issues,
+    ...(value.preamble ? { preamble: value.preamble } : {}),
+    ...(value.recordStatus ? { recordStatus: value.recordStatus } : {}),
+    ...(value.modelUsage ? { modelUsage: modelUsageSnapshot(value.modelUsage) } : {}),
+    ...(value.decision ? { decision: value.decision } : {}),
+  }),
 }
 
-/** Flatten a subagent result's output blocks into one plain-text answer. */
+const FOCUS_HINTS = {
+  alternatives: 'Focus on alternative framings and fundamentally divergent routes.',
+  pitfalls: 'Focus on known failure modes and pitfalls of the candidate directions.',
+  'prior-art': 'Focus on prior art, established solutions, and domain consensus.',
+  evaluation: 'Focus on the evaluation dimensions an expert would use to compare options.',
+}
+
+/** Non-empty trimmed strings from an optional array argument, capped. */
+function stringList(value, cap = 6) {
+  if (!Array.isArray(value)) return []
+  return value.filter((entry) => typeof entry === 'string' && entry.trim() !== '').map((entry) => entry.trim()).slice(0, cap)
+}
+
+/** Advisor prompt: the established-facts/question core stays byte-identical when no optional field is passed. */
+function consultationText({ question, context, constraints, newFacts, focus, followUp }) {
+  const parts = [`Established facts and constraints:\n${context.trim()}`]
+  if (constraints.length > 0) parts.push('Hard constraints the ideas must respect:\n' + constraints.map((entry, index) => `- k${index + 1}: ${entry}`).join('\n'))
+  if (newFacts.length > 0) parts.push('New facts verified since the previous consultation:\n' + newFacts.map((entry, index) => `- f${index + 1}: ${entry}`).join('\n'))
+  parts.push(`Question:\n${question}`)
+  if (focus) parts.push(`Focus: ${FOCUS_HINTS[focus]}`)
+  if (followUp || focus) parts.push('This is a targeted consultation: prefer 2–4 highly targeted directions over padding the answer to six items.')
+  return parts.join('\n\n')
+}
+
+function userMessageText(message) {
+  const kind = message?.source?.kind
+  if (kind !== undefined && kind !== 'user') return ''
+  const content = message?.content
+  const text = typeof content === 'string' ? content : outputText(Array.isArray(content)
+    ? content.filter(part => !/^\s*Current runtime context\b/i.test(part?.text)) : [])
+  return text.replace(/<system-reminder\b[^>]*>[\s\S]*?(?:<\/system-reminder>|$)/gi, '')
+    .replace(/^[ \t]*Current runtime context\b[\s\S]*/im, '')
+    .trim()
+}
+
+/** Prefer the current turn's committed user events over the request snapshot. */
+function latestUserText(events, turnStart) {
+  for (let index = events.length - 1; index >= Math.max(0, turnStart); index -= 1) {
+    const event = events[index]
+    if (event?.type !== 'user/message') continue
+    const text = userMessageText(event.data)
+    if (text) return text
+  }
+  return ''
+}
+
+function latestRequestUserText(messages) {
+  if (!Array.isArray(messages)) return ''
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.role !== 'user') continue
+    const text = userMessageText(message)
+    if (text) return text
+  }
+  return ''
+}
+
+/**
+ * Per-agent, per-turn Decision planning profile. `ensure` starts at most one
+ * background evaluation per (agent, turnKey) and never awaits it; `lookup`
+ * returns the profile only once it has settled for that same turn.
+ */
+function createTurnProfileCache({ current, ctx }) {
+  const entries = new WeakMap()
+  const controllers = new Set()
+  return {
+    lookup(agent, turnKey) {
+      const entry = agent && entries.get(agent)
+      return entry && entry.turnKey === turnKey ? entry.profile : undefined
+    },
+    ensure(agent, messages) {
+      try {
+        const cfg = current()
+        if (!agent || cfg.enabled === false || cfg.decisionReminderEnabled !== true) return
+        // Only turn boundaries and user messages matter here; no tool replay.
+        const session = agent.session
+        const events = typeof session?.snapshotEvents === 'function' ? session.snapshotEvents() : session?.events
+        const turn = currentTurn(events)
+        if (!turn || turn.turnStart < 0) return
+        const previous = entries.get(agent)
+        if (previous?.turnKey === turn.turnKey) return
+        previous?.controller?.abort()
+        // Step 1 may already have request messages before the user event lands.
+        const promptText = latestUserText(events, turn.turnStart) || latestRequestUserText(messages)
+        if (!promptText) return
+        const controller = new AbortController()
+        const entry = { turnKey: turn.turnKey, controller }
+        entries.set(agent, entry)
+        controllers.add(controller)
+        void Promise.resolve().then(() => evaluateTurnPlanningProfile({
+          promptText, enabled: !controller.signal.aborted,
+          resolveConnection: () => resolveDecisionConnection(current(), { ctx }),
+          signal: controller.signal,
+          timeoutMs: Math.min(4000, (cfg.decisionTimeoutSeconds ?? 10) * 1000),
+        })).then(profile => {
+          if (!controller.signal.aborted && entries.get(agent) === entry) entry.profile = profile
+        }).catch(() => {}).finally(() => {
+          controllers.delete(controller)
+          delete entry.controller
+        })
+      } catch { /* the profile is advisory; never disturb the caller's request */ }
+    },
+    forget(agent) {
+      entries.get(agent)?.controller?.abort()
+      entries.delete(agent)
+    },
+    abortAll() {
+      for (const controller of controllers) controller.abort()
+    },
+  }
+}
+
 // ── legacy namespace migration (0.11.0). Pure seam, unit-tested with fakes:
 // given the settings service and the live `ciel` scope, read the pre-rename
 // `advisor` raw user section through a temporary registration (owned by a
@@ -174,6 +302,7 @@ export function apply(ctx, config) {
   const activeOperations = new Set()
   const consultationGate = createConsultationGate()
   ctx.effect(() => async () => {
+    turnProfiles.abortAll()
     const pending = [...activeOperations]
     for (const operation of pending) operation.cancel('plugin stopped')
     await Promise.all(pending.map((operation) => operation.done))
@@ -185,6 +314,8 @@ export function apply(ctx, config) {
   // Wired through ctx.inject so the plugin still activates when the settings
   // service is absent (the composition config then stands alone).
   let current = () => configValues(config)
+  const turnProfiles = createTurnProfileCache({ current: () => current(), ctx })
+  const turnProfileLookup = (agent, turnKey) => turnProfiles.lookup(agent, turnKey)
   const beginAdvisorCall = (signal) => {
     const operation = createAdvisorOperation({ timeoutMs: (current().advisorTimeoutSeconds ?? 180) * 1000 })
     const onAbort = () => operation.cancel('advisor cancelled')
@@ -203,6 +334,7 @@ export function apply(ctx, config) {
     resyncGuidance()
     if (current().enabled === false) for (const operation of activeOperations) operation.cancel('Ciel disabled')
     if (current().advisorDecisionEnabled !== true) for (const controller of advisorDecisionControllers) controller.abort()
+    if (current().enabled === false || current().decisionReminderEnabled !== true) turnProfiles.abortAll()
   }
   ctx.on('loader/volatile-update', settingsChanged)
   ctx.inject(['settings'], (sctx) => {
@@ -279,8 +411,8 @@ export function apply(ctx, config) {
     )
   })
 
-  // ── plan-moment reminder (option B): the mechanism never judges task
-  // content; it watches the caller's BEHAVIOR. Each agent gets an AGENT-SCOPED
+  // Planning signals are local and behavioral. Only a ready, explicitly
+  // enabled turn profile can suppress the reminder. Each agent gets a scoped
   // prompt context whose text self-evaluates on every assembly: when this turn
   // shows a planning signal (todo_write / exit_plan_mode) and no advisor call
   // yet, the runtime-context snapshot carries the reminder — the criteria
@@ -300,12 +432,10 @@ export function apply(ctx, config) {
     childState.localAgent = agent
     const selection = childState.requestedSelection
     if (selection?.reasoningEffort !== undefined && typeof agent.model?.select === 'function') {
-      const currentSelection = typeof agent.model.current === 'function' ? agent.model.current() : undefined
-      if (currentSelection?.reasoningEffort !== selection.reasoningEffort) {
-        try {
-          agent.model.select(selection)
-        } catch {}
-      }
+      try {
+        const currentSelection = agent.model.current?.()
+        if (currentSelection?.reasoningEffort !== selection.reasoningEffort) agent.model.select(selection)
+      } catch { /* unsupported effort: keep the host's selection */ }
     }
     const childTools = agent.ctx?.get?.('tools')
     if (typeof childTools?.presentAs === 'function') childTools.presentAs('native')
@@ -328,18 +458,22 @@ export function apply(ctx, config) {
     }
   }
 
+  ctx.on('agent/disposed', ({ agent }) => turnProfiles.forget(agent))
   ctx.on('agent/created', ({ agent }) => {
     const childState = agent && liveAdvisorChildren.get(agent.id)
     if (childState !== undefined) {
       configureAdvisorChildAgent(agent, childState)
       return
     }
-    const sp = agent && agent.ctx && agent.ctx.get('systemPrompt')
-    if (sp === undefined) return
+    const sp = agent?.ctx?.get?.('systemPrompt')
+    if (typeof sp?.context !== 'function') return
     sp.context({
       name: 'advisor:plan-reminder',
       order: 90,
-      text: () => reminderTextFor(agent, current),
+      text: () => {
+        turnProfiles.ensure(agent)
+        return reminderTextFor(agent, () => current(), turnProfileLookup)
+      },
     })
   })
 
@@ -352,7 +486,11 @@ export function apply(ctx, config) {
   ctx.on('agent/request', async (payload, next) => {
     const agent = payload && payload.agent
     const childState = agent && liveAdvisorChildren.get(agent.id)
-    if (childState === undefined) return next()
+    if (childState === undefined) {
+      // Fire-and-forget turn profile for the caller; never awaited here.
+      turnProfiles.ensure(agent, payload?.messages)
+      return next()
+    }
     const { operation } = childState
     if (current().enabled === false) operation.cancel('Ciel disabled')
     operation.beforeRequest()
@@ -370,7 +508,7 @@ export function apply(ctx, config) {
       invocations: ADVISOR_METHODS.map(advisorInvocation),
     }), 'Ciel: advisor data descriptors')
   })
-  new AdvisorService(ctx)
+  new AdvisorService(ctx, advisorRepository, () => current())
   let advisorGuardAvailable = false
   ctx.inject(['tools'], tctx => {
     if (typeof tctx.tools.guard !== 'function') return
@@ -404,6 +542,21 @@ export function apply(ctx, config) {
             type: 'string',
             description: 'Environment facts and constraints already established (explore first; REQUIRED).',
           },
+          constraints: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional explicit hard constraints the ideas must respect (max 6).',
+          },
+          newFacts: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional new facts verified since the previous consultation (for follow-ups).',
+          },
+          focus: {
+            type: 'string',
+            enum: ['alternatives', 'pitfalls', 'prior-art', 'evaluation'],
+            description: 'Optional angle to focus a consultation or targeted follow-up.',
+          },
         },
         required: ['question', 'context'],
         additionalProperties: false,
@@ -432,22 +585,35 @@ export function apply(ctx, config) {
         }
         // ── Mechanized negative gates (prompt text advises; these decide).
         // Gate order is cheapest-first; each error teaches the remedy.
+        if (typeof args.question !== 'string' || args.question.trim() === '') {
+          throw new Error(
+            '[ciel:gate:empty_question] question is required: state the goal and the specific question for the advisor',
+          )
+        }
         if (typeof args.context !== 'string' || args.context.trim() === '') {
           throw new Error(
             '[ciel:gate:empty_context] context is required: pass the facts already established in the ' +
               'environment (explore first — ungrounded questions get generic answers)',
           )
         }
-        if (detectSensitiveText(String(args.question || '')) || detectSensitiveText(args.context)) {
-          throw new Error('[ciel:gate:sensitive_input] sensitive input blocked: the question or context looks like it carries a credential, so it was not sent to the advisor; remove the secret and retry')
+        // Screen the complete submitted lists before limiting the model input.
+        if (detectSensitiveText(args.question) || detectSensitiveText(args.context)
+          || (Array.isArray(args.constraints) && args.constraints.some(detectSensitiveText))
+          || (Array.isArray(args.newFacts) && args.newFacts.some(detectSensitiveText))) {
+          throw new Error('[ciel:gate:sensitive_input] sensitive input blocked: the question or context looks like it carries a credential (constraints and newFacts are screened too), so it was not sent to the advisor; remove the secret and retry')
         }
+        const constraints = stringList(args.constraints)
+        const newFacts = stringList(args.newFacts)
+        const focus = typeof args.focus === 'string' && Object.hasOwn(FOCUS_HINTS, args.focus) ? args.focus : undefined
         const facts = gateFacts(parent)
         if (facts === undefined) {
           throw new Error('[ciel:gate:telemetry_unavailable] advisor telemetry unavailable; refusing an unmetered consultation')
         } else {
-          if (cfg.requireExploration && !facts.explorationDone) {
+          const turnScope = cfg.explorationScope === 'turn'
+          if (cfg.requireExploration && !(turnScope ? facts.explorationDoneTurn : facts.explorationDoneSession)) {
             throw new Error(
-              '[ciel:gate:explore_first] explore first: no non-advisor tool call has run in this session yet. ' +
+              '[ciel:gate:explore_first] explore first: no settled independent tool call (read/search/run) has completed ' +
+                (turnScope ? 'in this turn' : 'in this session') + ' yet; todo_write, exit_plan_mode and ask_advisor do not count. ' +
                 'Inspect the environment (read/search/run) before consulting, then ' +
                 'pass what you found in context',
             )
@@ -466,13 +632,24 @@ export function apply(ctx, config) {
             )
           }
         }
-        const consultation = `Established facts and constraints:\n${args.context.trim()}\n\nQuestion:\n${args.question}`
+        const consultation = consultationText({
+          question: args.question, context: args.context, constraints, newFacts, focus, followUp: facts.settledThisTurn > 0,
+        })
         const release = consultationGate.reserve(parent, facts, cfg.maxCallsPerTurn)
         const owned = beginAdvisorCall(exec.signal)
-        const requestedEffort =
+        let requestedEffort =
           cfg.reasoningEffort !== undefined && cfg.reasoningEffort !== '' && cfg.reasoningEffort !== 'provider'
             ? cfg.reasoningEffort
             : undefined
+        // Optional effort routing: only when the user left effort to the provider
+        // and this turn's background Decision profile already recommends one.
+        if (requestedEffort === undefined && cfg.reasoningEffort === 'provider'
+          && cfg.decisionEffortRoutingEnabled === true && cfg.decisionReminderEnabled === true) {
+          const profile = turnProfileLookup(parent, facts.turnKey)
+          if (profile?.status === 'completed' && typeof profile.recommendedEffort === 'string' && profile.recommendedEffort !== '') {
+            requestedEffort = profile.recommendedEffort
+          }
+        }
         const requestedSelection = {
           provider: cfg.provider,
           model: cfg.model,
@@ -533,10 +710,14 @@ export function apply(ctx, config) {
             throw new Error(
               `advisor consultation ended with "${result.stopReason}"` +
                 (detail === '' ? '' : `: ${detail}`) +
-                (text === '' ? '' : `; partial answer:\n${text}`),
+                (text === '' ? '' : `; partial answer:\n${redactSensitiveText(text).text}`),
             )
           }
-          const answer = text === '' ? 'The advisor returned an empty answer.' : text
+          // Credential-shaped advisor output is masked before it reaches the
+          // caller model, the Decision check, or the sidebar record.
+          const screened = redactSensitiveText(text === '' ? 'The advisor returned an empty answer.' : text)
+          const answer = screened.text
+          let recordStatus = screened.redacted ? 'redacted' : 'saved'
           const parsed = parseAdvisorItems(answer)
           captureModelUsage(modelUsage, childState)
           let decision
@@ -545,22 +726,31 @@ export function apply(ctx, config) {
             advisorDecisionControllers.add(controller)
             try {
               decision = await checkAdvisorWithDecision({
-                prepared: prepareAdvisorDecision({ question: args.question, context: args.context, text: answer, items: parsed.items }),
+                prepared: prepareAdvisorDecision({
+                  question: args.question, context: args.context, constraints, newFacts,
+                  text: answer, items: parsed.items, sections: parsed.sections, depth: cfg.decisionCheckDepth ?? 'standard',
+                }),
                 enabled: current().advisorDecisionEnabled === true && current().enabled !== false,
                 // Resolved inside checkDecisionBatch's own deadline and
                 // cancellation boundary: a hanging credential store degrades
                 // the optional check, never the consultation.
                 resolveConnection: () => resolveDecisionConnection(current(), { ctx }),
                 signal: AbortSignal.any([owned.operation.signal, controller.signal]),
-                timeoutMs: Math.min(10000, owned.operation.remainingMs() - 1000),
+                timeoutMs: Math.min((cfg.decisionTimeoutSeconds ?? 10) * 1000, owned.operation.remainingMs() - 1000),
                 beforeRequest: () => owned.operation.check(),
               })
             } finally { advisorDecisionControllers.delete(controller) }
             owned.operation.check()
           }
-          try { await persistAdvice(parent.id, 'tool', exec.callId, answer, modelUsage, owned.operation, decision) }
-          catch { owned.operation.check(); ctx.logger?.warn('Ciel: advisor sidebar record could not be saved') }
-          return { text: answer, items: parsed.items, issues: parsed.issues, modelUsage: modelUsageSnapshot(modelUsage), ...(decision ? { decision } : {}) }
+          try { await persistAdvice(parent.id, 'tool', exec.callId, answer, modelUsage, owned.operation, decision, { recordStatus }) }
+          catch { owned.operation.check(); recordStatus = 'not-saved'; ctx.logger?.warn('Ciel: advisor sidebar record could not be saved') }
+          return {
+            text: answer, items: parsed.items, issues: parsed.issues,
+            ...(parsed.preamble ? { preamble: parsed.preamble } : {}),
+            recordStatus,
+            modelUsage: modelUsageSnapshot(modelUsage),
+            ...(decision ? { decision } : {}),
+          }
         } finally {
           try {
             owned.operation.signal.removeEventListener('abort', onAbort)

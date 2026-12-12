@@ -1,4 +1,5 @@
 /* Ciel advice sidebar and card navigation; theme tokens own every paint. */
+.adv-body,
 [data-ciel-advice],
 [data-ciel-state] {
   --ciel-font: 13px;
@@ -12,11 +13,11 @@
   --ciel-border-soft: var(--dsw-alias-border-l1);
   --ciel-border: var(--dsw-alias-border-l2);
   --ciel-text-1: var(--dsw-alias-label-primary);
-  --ciel-text-2: var(--dsw-alias-label-secondary, var(--dsw-alias-label-tertiary));
-  --ciel-text-3: var(--dsw-alias-label-tertiary);
+  --ciel-text-2: var(--dsw-alias-label-secondary);
+  --ciel-text-3: var(--dsw-alias-label-secondary);
   --ciel-danger: var(--dsw-alias-state-error-primary);
   --ciel-warn: var(--dsw-alias-state-warn-primary);
-  --ciel-hover: var(--dsw-alias-interactive-bg-hover);
+  --ciel-hover: var(--dsw-alias-bg-layer-2);
 }
 
 /* Actions are not status chips: native filled variants, larger hit areas,
@@ -44,7 +45,7 @@
 
 [data-ciel-action]:focus-visible,
 [data-ciel-advice-raw] > summary:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary);
+  outline: 2px solid var(--dsw-alias-brand-primary);
   outline-offset: 3px;
 }
 
@@ -133,8 +134,8 @@
   overflow-wrap: anywhere;
 }
 [data-ciel-advice-item][data-ciel-focus] {
-  background: var(--dsw-alias-state-business-tertiary);
-  border-color: var(--dsw-alias-state-business-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  border-color: var(--dsw-alias-brand-primary);
 }
 [data-ciel-advice] {
   overflow: auto;
@@ -146,7 +147,7 @@
   color: var(--ciel-text-2);
   font-size: var(--ciel-font-xs);
   overflow-wrap: anywhere;
-  background: var(--dsw-alias-bg-module-platform);
+  background: var(--dsw-alias-bg-layer-2);
   border: 1px solid var(--ciel-border-soft);
   border-radius: var(--ciel-radius-sm);
 }
@@ -236,7 +237,353 @@
   background: var(--dsw-alias-bg-layer-2);
 }
 
+/* ── in-session consultation switcher ───────────────────────────────────
+   Decision blocks below the switcher are shared with inline chat cards. */
+[data-ciel-advice] > [data-ciel-session-advice] {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+[data-ciel-session-advice-label] {
+  flex: 0 0 auto;
+  color: var(--ciel-text-3);
+  font-size: var(--ciel-font-xs);
+}
+
+[data-ciel-session-advice-pills] {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-ciel-session-advice-pill],
+[data-ciel-session-advice-toggle] {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 22px;
+  box-sizing: border-box;
+  padding: 2px 7px;
+  border: 1px solid var(--ciel-border-soft);
+  border-radius: 999px;
+  background: var(--ciel-surface-2);
+  color: var(--ciel-text-2);
+  font: inherit;
+  font-size: var(--ciel-font-xs);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+[data-ciel-session-advice-pill]:hover,
+[data-ciel-session-advice-toggle]:hover {
+  background: var(--dsw-alias-bg-layer-2, var(--ciel-surface-2));
+  color: var(--ciel-text-1);
+}
+
+[data-ciel-session-advice-pill]:focus-visible,
+[data-ciel-session-advice-toggle]:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+/* The record already on screen: the primary tone marks position, not alarm. */
+[data-ciel-session-advice-pill][data-ciel-current] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--ciel-text-1);
+  cursor: default;
+}
+
+[data-ciel-session-advice-n] {
+  flex: 0 0 auto;
+  color: var(--ciel-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-ciel-session-advice-pill][data-ciel-current] [data-ciel-session-advice-n] {
+  color: var(--dsw-alias-brand-primary);
+}
+
+[data-ciel-session-advice-title] {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-ciel-session-advice-conflict] {
+  color: var(--ciel-danger);
+}
+
+[data-ciel-session-advice-preamble-flag] {
+  color: var(--ciel-warn);
+}
+
+[data-ciel-session-advice-toggle] {
+  border-style: dashed;
+  color: var(--ciel-text-3);
+}
+
+/* ── the knowledge-gap banner (declared by the advisor, never by the Host) ── */
+[data-ciel-advice-preamble] {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--ciel-border-soft);
+  border-left: 3px solid var(--dsw-alias-state-warn-primary, var(--dsw-alias-border-l2));
+  border-radius: var(--ciel-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+[data-ciel-advice-preamble] > strong {
+  color: var(--dsw-alias-state-warn-primary, var(--ciel-text-1));
+  font-size: var(--ciel-font-xs);
+  font-weight: 600;
+}
+
+[data-ciel-advice-preamble] > p {
+  margin: 0;
+  color: var(--ciel-text-2);
+  font-size: var(--ciel-font-xs);
+  overflow-wrap: anywhere;
+}
+
+/* ── per-idea Decision block inside one advice card ───────────────────── */
+[data-ciel-advice-decision] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--dsw-alias-border-l1);
+}
+
+[data-ciel-advice-signals] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+[data-ciel-advice-constraints] {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--ciel-danger);
+  font-size: var(--ciel-font-xs);
+}
+
+[data-ciel-advice-constraints] > li {
+  overflow-wrap: anywhere;
+}
+
+[data-ciel-advice-decision-skipped],
+[data-ciel-advice-decision-partial-note] {
+  color: var(--ciel-text-3);
+  font-size: var(--ciel-font-xs);
+}
+
+/* Chip fallback: only reached when the Host Tag is absent, so the palette is
+   restated here instead of relying on the platform component. */
+[data-ciel-advice] [data-ciel-chip],
+[data-ciel-advice] [data-ciel-signal-tone] {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--ciel-border-soft);
+  border-radius: 999px;
+  color: var(--ciel-text-2);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+[data-ciel-advice] [data-ciel-chip='success'],
+[data-ciel-advice] [data-ciel-signal-tone='success'] {
+  border-color: var(--dsw-alias-state-success-primary);
+  color: var(--dsw-alias-state-success-primary);
+}
+
+[data-ciel-advice] [data-ciel-chip='warning'],
+[data-ciel-advice] [data-ciel-signal-tone='warning'] {
+  border-color: var(--dsw-alias-state-warn-primary);
+  color: var(--dsw-alias-state-warn-primary);
+}
+
+[data-ciel-advice] [data-ciel-chip='danger'],
+[data-ciel-advice] [data-ciel-signal-tone='danger'] {
+  border-color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-error-primary);
+}
+
+[data-ciel-advice] [data-ciel-chip='info'],
+[data-ciel-advice] [data-ciel-signal-tone='info'] {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-brand-primary);
+}
+
+/* ── Decision panel inside the advice surface ─────────────────────────── */
+:is([data-ciel-advice], .adv-body) [data-ciel-advisor-decision] {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 0;
+  padding: 9px 10px;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-advisor-decision] > strong {
+  color: var(--ciel-text-1);
+  font-size: var(--ciel-font-xs);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-advisor-decision] > p {
+  margin: 0;
+  color: var(--ciel-text-2);
+  font-size: var(--ciel-font-xs);
+  overflow-wrap: anywhere;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-meta],
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-footnote],
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-omitted] {
+  color: var(--ciel-text-3);
+  font-size: 11px;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-coaching] {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--ciel-text-2);
+  font-size: var(--ciel-font-xs);
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-coaching] > li {
+  overflow-wrap: anywhere;
+}
+
+/* The measurement disclosure: one row per axis, with the 4-level distribution
+   drawn as a small track rather than a second table. */
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-details] {
+  min-width: 0;
+  color: var(--ciel-text-2);
+  font-size: var(--ciel-font-xs);
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-details] > summary {
+  color: var(--ciel-text-2);
+  cursor: pointer;
+  border-radius: var(--ciel-radius-sm);
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-details] > summary:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-details] > dl,
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-measure] > dl {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-metric] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-metric] > dt {
+  flex: 0 0 auto;
+  min-width: 7em;
+  color: var(--ciel-text-3);
+  font-size: 11px;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-metric] > dd {
+  display: flex;
+  flex: 1 1 140px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  min-width: 0;
+  color: var(--ciel-text-2);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-measure] {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-decision-measure] > strong {
+  color: var(--ciel-text-2);
+  font-size: var(--ciel-font-xs);
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-score-distribution] {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  min-width: 0;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-score-level] {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 3px;
+  color: var(--ciel-text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-score-track] {
+  display: inline-block;
+  width: 28px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--dsw-alias-border-l1);
+}
+
+:is([data-ciel-advice], .adv-body) [data-ciel-score-fill] {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--dsw-alias-brand-primary);
+}
+
 @container ciel-surface (max-width: 420px) {
   [data-ciel-advice-head] { gap: 6px; }
   [data-ciel-advice-item] { padding: 7px; }
+  [data-ciel-session-advice-label] { flex: 1 1 100%; }
+  [data-ciel-session-advice-title] { max-width: 7em; }
+  :is([data-ciel-advice], .adv-body) [data-ciel-decision-metric] { flex-direction: column; gap: 0; }
+  :is([data-ciel-advice], .adv-body) [data-ciel-decision-metric] > dt { min-width: 0; }
 }

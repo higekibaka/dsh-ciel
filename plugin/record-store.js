@@ -32,7 +32,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { chmod, lstat, mkdir, open, rename, unlink } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
@@ -226,12 +226,10 @@ async function atomicWriteFile(path, serialized, beforeCommit) {
     await handle.sync()
     await handle.close()
     handle = undefined
-    // Synchronous terminal fence: no await may separate it from publication.
-    // On Windows NTFS, concurrent MoveFileExW replacements on the same target
-    // transiently surface EPERM/EACCES/EBUSY; re-check beforeCommit right
-    // before each retry so cancellation still gates publication synchronously.
+    // Commit is a one-way transition. Windows may need to retry the same
+    // rename after EPERM/EACCES/EBUSY, not begin a second commit.
+    beforeCommit?.()
     for (let attempt = 0; ; attempt++) {
-      beforeCommit?.()
       try {
         await rename(temp, path)
         break
@@ -260,6 +258,11 @@ async function atomicWriteFile(path, serialized, beforeCommit) {
 async function readRecordFile(path, { allowMissing = true } = {}) {
   let handle
   try {
+    // Windows does not expose O_NOFOLLOW. Inspect the directory entry before
+    // opening it there; fstat below still checks the actual opened file.
+    if (!O_NOFOLLOW && (await lstatOrNull(path))?.isSymbolicLink()) {
+      fail('CIEL_RECORD_UNSAFE_PATH', 'record file must not be a symbolic link')
+    }
     handle = await open(path, fsConstants.O_RDONLY | O_NOFOLLOW)
   } catch (error) {
     if (error.code === 'ENOENT') {
@@ -422,4 +425,69 @@ export async function readRecord(kind, sessionId, id, options = {}) {
   const read = await readRecordFile(join(dir, recordFileName(id)))
   if (read === null) return null
   return assertRecordIdentity(parseRecord(read.buffer), kind, sessionId, id)
+}
+
+/** Hard cap on returned records, never on the hashes examined. */
+export const RECORD_LIST_MAX = 50
+const RECORD_LIST_BATCH = 16
+const RECORD_FILE_PATTERN = /^[A-Za-z0-9_-]{43}\.json$/
+
+/**
+ * List one session's records of `kind`, newest first by `value.createdAt`.
+ * The session directory is located without following symlinks; each entry
+ * must be a plain `<base64url(sha256(id))>.json` file and is read through the
+ * same O_NOFOLLOW / no-hard-link / 512 KiB bounded reader as `readRecord`.
+ * A corrupt, foreign, linked or renamed file is skipped silently so one bad
+ * record never hides the rest of the session. Missing store returns [].
+ *
+ * @param {string} kind advice | calls
+ * @param {string} sessionId safe single path segment
+ * @param {{ home?: string, limit?: number, accept?: (row: { id: string, value: unknown }) => boolean }} [options]
+ *   A repository may exclude unreadable payloads before they consume a result slot.
+ * @returns {Promise<Array<{ id: string, value: unknown }>>}
+ */
+export async function listSessionRecords(kind, sessionId, options = {}) {
+  assertKind(kind)
+  assertSessionId(sessionId)
+  const home = homeFromOptions(options)
+  const requested = Number.isFinite(options?.limit) ? Math.floor(options.limit) : RECORD_LIST_MAX
+  const limit = Math.min(Math.max(1, requested), RECORD_LIST_MAX)
+  const dir = await locateStoreDir(home, kind, sessionId)
+  if (dir === null) return []
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []
+    throw error
+  }
+  const names = entries
+    .filter(entry => entry.isFile() && !entry.isSymbolicLink() && RECORD_FILE_PATTERN.test(entry.name))
+    .map(entry => entry.name)
+  const createdAt = record => Number.isFinite(record.value?.createdAt) ? record.value.createdAt : 0
+  const newestFirst = (a, b) => createdAt(b) - createdAt(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const records = []
+  // A hash prefix says nothing about recency. Inspect every file but retain
+  // at most limit + one batch of decoded payloads at any time.
+  for (let offset = 0; offset < names.length; offset += RECORD_LIST_BATCH) {
+    const batch = await Promise.all(names.slice(offset, offset + RECORD_LIST_BATCH).map(async name => {
+      try {
+        const read = await readRecordFile(join(dir, name))
+        if (read === null) return null
+        const record = parseRecord(read.buffer)
+        assertId(record.id)
+        if (recordFileName(record.id) !== name) return null
+        const value = assertRecordIdentity(record, kind, sessionId, record.id)
+        return { id: record.id, value }
+      } catch {
+        return null
+      }
+    }))
+    for (const row of batch) {
+      if (row && (!options.accept || options.accept(row))) records.push(row)
+    }
+    records.sort(newestFirst)
+    if (records.length > limit) records.length = limit
+  }
+  return records
 }

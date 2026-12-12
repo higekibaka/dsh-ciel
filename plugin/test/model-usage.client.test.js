@@ -104,6 +104,7 @@ test('tool errors look up exact tool call identity without parsing model-authore
   const View = rt.moduleExports.__test.AdvisorToolView
   rt.runner.render(View, props); rt.runner.getEffects()[0].fn()
   await flush()
+  assert.deepEqual(rt.rpcCalls.readAdvice, [], 'failed tools have no successful advice to hydrate')
   assert.deepEqual(calls, [{ sessionId: 's1', kind: 'tool', id: 'call1' }])
   assert.match(text(rt.runner.render(View, props)), /本次模型：actual-p \/ actual-m.*request failed/)
 })
@@ -147,4 +148,35 @@ test('late tool lookup cannot relabel a different tool identity', async (t) => {
   const body = text(rt.runner.render(View, props('next')))
   assert.match(body, /请求模型：next \/ next-m（未确认执行）/)
   assert.doesNotMatch(body, /actual-p/)
+})
+
+test('settled PTC hydrates the exact saved advice once and uses its recorded route', async t => {
+  const rt = await createRuntime({ readAdvice: req => ({ ok: true, advice: { ...req, text: 'stored', preamble: '时效缺口',
+    items: [{ tier: 'high', title: '已保存标题', framing: '可核实的建议' }], modelUsage: recorded,
+    decision: { mode: 'shadow', scope: 'provided-context', requestedModel: 'test', status: 'completed', requestCount: 1, elapsedMs: 1, omittedChecks: 0, checks: [] },
+  } }) }); t.after(() => rt.dispose())
+  const view = rt.moduleExports.__test.AdvisorToolView, props = toolProps(null)
+  rt.runner.render(view, props)
+  const effect = rt.runner.getEffects()[0]; effect.fn(); await flush()
+  const body = text(rt.runner.render(view, props))
+  assert.deepEqual(rt.runner.getEffects()[0].deps, effect.deps)
+  assert.deepEqual(rt.rpcCalls.readAdvice, [{ sessionId: 's1', callId: 'tool:call1' }])
+  assert.deepEqual(rt.rpcCalls.callModelUsage, [])
+  for (const fact of ['时效缺口', '已保存标题', '可核实的建议', 'actual-p / actual-m', 'Gemini Decision']) assert.ok(body.includes(fact), body)
+  const next = text(rt.runner.render(view, { ...props, sessionId: 'next' }))
+  assert.doesNotMatch(next, /时效缺口|已保存标题|actual-p/)
+})
+
+test('PTC missing record and empty saved items retain local parsing without the rendered decision header', async t => {
+  for (const empty of [false, true]) {
+    const rt = await createRuntime({ readAdvice: req => empty ? { ok: true, advice: { ...req, text: '', items: [] } } : { ok: false, error: 'missing' } })
+    t.after(() => rt.dispose())
+    const view = rt.moduleExports.__test.AdvisorToolView, props = toolProps(undefined)
+    props.block.content[0].text = ['[Ciel Gemini Decision 顾问建议检查：已完成]', '', '本地前言', '## [mid] 本地方向', 'framing: 核实'].join(String.fromCharCode(10))
+    rt.runner.render(view, props); rt.runner.getEffects()[0].fn(); await flush()
+    const body = text(rt.runner.render(view, props))
+    assert.match(body, /本地前言.*本地方向.*核实/s)
+    assert.doesNotMatch(body, /顾问建议检查：已完成/)
+    assert.equal(rt.rpcCalls.readAdvice.length, 1)
+  }
 })

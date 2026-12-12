@@ -26,9 +26,12 @@ export function fixtureServiceInjection(ctx) {
   return ctx
 }
 
+// Verify an isolated build without replacing the installed browser artifact.
+export const clientBundle = process.env.CIEL_CLIENT_BUNDLE || new URL('../client.js', import.meta.url)
+
 export function loadClientFactory(documentOverride) {
   let captured = null
-  const src = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
+  const src = readFileSync(clientBundle, 'utf8')
   const windowStub = { __ModuleLoader__: { load: (m) => { captured = m } } }
   // Minimal DOM so apply()'s advisor stylesheet installation works in fixtures.
   const doc = documentOverride || {

@@ -4,7 +4,26 @@ All notable changes to dsh-ciel are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.24.0] - 2026-12-12
+
+### 咨询与解析
+
+- `ask_advisor` 新增可选 `constraints`、`newFacts` 和 `focus`，追问或指定方向时优先给出 2～4 条建议。空问题以 `[ciel:gate:empty_question]` 拒绝，不扣额度。
+- `explorationScope` 默认按会话（`session`）计算，也可设为每回合（`turn`）重新探查。只有成功完成的独立工作才算探查，规划动作不算。追问前须在上次回答返回后发起并完成新的核实工作。
+- 原生调用与 PTC 共用建议解析器。解析时跳过检查头和代码围栏中的伪标题，识别常见标题与字段变体，并将首条建议前的说明保留为 `preamble`。
+
+### Gemini Decision v2 与隐私
+
+- 事后检查 `advisorDecisionEnabled` 仍默认关闭。开启后，`decisionCheckDepth` 可选 `quick` 或默认的 `standard`。两者都核对背景与硬约束，并在 `conflictingConstraints` 中列出冲突的约束。标准模式还检查前提依据、未经证实的细节、越界的步骤或代码、验证目标质量，并提供提问改进提示。
+- 支持 `noul`、`choice` 和四级 `score`，单题异常时保留其他有效结果。分段输入共享 96 KiB 预算，响应上限为 256 KiB。`decisionTimeoutSeconds` 默认 10 秒（2～30 秒），事后检查仍受咨询剩余时间限制。问题或背景敏感则跳过整批检查，建议、约束和新事实逐项筛查。
+- 咨询前提醒 `decisionReminderEnabled` 独立且默认关闭。开启后，即使尚未调用顾问，也可能将最新用户消息原文（最多 6,000 字符）发送至所配置的 Decision 接口，以减少机械任务的提醒。`decisionEffortRoutingEnabled` 同样默认关闭，仅在跟随提供方默认档位时复用本回合画像，不覆盖手动选档。
+- `redactSensitiveText` 只遮盖顾问输出中的疑似凭据片段，复检仍命中则隐藏全文。`recordStatus` 区分已保存、脱敏保存与未写入。
+
+### 设置与侧栏
+
+- 设置按咨询节律、顾问模型、Decision 与高级门禁分组。新增只读 `decisionCredentialStatus`，可刷新凭据来源与本地就绪状态，不联网、不返回密钥。
+- 工具卡片显示前言、建议标题和异常信号，点击标题可跳到侧栏对应条目。未保存或侧栏不可用时可在卡片内查看完整回答。PTC 可补读元数据，侧栏可展开测量详情。
+- 新增 `listSessionRecords` 和只读 `listSessionAdvice`，可在侧栏切换同一会话最近的 50 条咨询记录。历史 v1 与 Jev 记录仍可只读查看，不重新发起检查。
 
 ## [0.23.2] - 2026-12-05
 

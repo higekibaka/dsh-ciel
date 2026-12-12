@@ -25,43 +25,55 @@ export function decisionConnection(config = {}, fallbackKey = '') {
   return { endpoint, model: config.decisionModel ?? DECISION_MODEL, apiKey: explicit || inherited }
 }
 
-/**
- * Resolve the Gemini API key through the DSH host chain:
- * explicit setting → credentials service → launchEnvironment → process env.
- * Every layer is optional, so the plugin still runs in a plain Node process.
- * A credential-store failure returns no key instead of falling through to a
- * different principal's environment variable.
- */
-export async function resolveDecisionConnection(config = {}, { ctx, env } = {}) {
-  const endpoint = config.decisionEndpoint ?? DECISION_ENDPOINT
-  const model = config.decisionModel ?? DECISION_MODEL
-  const explicit = typeof config.decisionApiKey === 'string' ? config.decisionApiKey.trim() : ''
-  if (explicit !== '') return { endpoint, model, apiKey: explicit }
-  // A custom endpoint never inherits host or environment credentials.
-  if (endpoint !== DECISION_ENDPOINT) return { endpoint, model, apiKey: '' }
-  const credentials = ctx?.get?.('credentials')
-  if (credentials && typeof credentials.resolve === 'function') {
-    try {
-      for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
-        const resolved = await credentials.resolve(name)
-        const value = typeof resolved?.value === 'string' ? resolved.value.trim() : ''
-        if (value !== '') return { endpoint, model, apiKey: value }
+const KEY_NAMES = ['GEMINI_API_KEY', 'GOOGLE_API_KEY']
+const trimmed = value => typeof value === 'string' ? value.trim() : ''
+
+// Status and transport must select exactly the same first nonblank key. A
+// failed read is not an absent key: never switch principals after an error.
+async function lookupConnection(config, ctx, env) {
+  const connection = decisionConnection(config ?? {})
+  if (connection.apiKey) return { connection, source: 'settings' }
+  if (connection.endpoint !== DECISION_ENDPOINT) return { connection, source: 'custom-missing-key' }
+  try {
+    const credentials = ctx?.get?.('credentials')
+    if (typeof credentials?.resolve === 'function') {
+      for (const name of KEY_NAMES) {
+        connection.apiKey = trimmed((await credentials.resolve(name))?.value)
+        if (connection.apiKey) return { connection, source: 'credentials' }
       }
-    } catch {
-      return { endpoint, model, apiKey: '' }
     }
-  }
-  const launch = ctx?.get?.('launchEnvironment')
-  if (launch && typeof launch.get === 'function') {
-    for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
-      const value = launch.get(name)?.value
-      if (typeof value === 'string' && value.trim() !== '') return { endpoint, model, apiKey: value.trim() }
+    const launch = ctx?.get?.('launchEnvironment')
+    if (typeof launch?.get === 'function') {
+      for (const name of KEY_NAMES) {
+        connection.apiKey = trimmed((await launch.get(name))?.value)
+        if (connection.apiKey) return { connection, source: 'launchEnvironment' }
+      }
     }
+    const environment = env ?? globalThis.process?.env ?? {}
+    for (const name of KEY_NAMES) {
+      connection.apiKey = trimmed(environment[name])
+      if (connection.apiKey) return { connection, source: 'environment' }
+    }
+  } catch { /* Optional host dependency: fail closed without exposing its error. */ }
+  return { connection, source: 'none' }
+}
+
+export async function resolveDecisionConnection(config = {}, { ctx, env } = {}) {
+  return (await lookupConnection(config, ctx, env)).connection
+}
+
+/** Local checks only. Never include credentials or a masked preview in RPC data. */
+export async function inspectDecisionCredentialStatus(config = {}, { ctx, env } = {}) {
+  const { connection: { endpoint, model, apiKey }, source } = await lookupConnection(config, ctx, env)
+  const endpointValid = validDecisionEndpoint(endpoint)
+  const modelValid = validDecisionModel(model)
+  const keyFormatValid = apiKey === '' || validDecisionKey(apiKey)
+  return {
+    officialEndpoint: endpoint === DECISION_ENDPOINT,
+    endpointValid,
+    modelValid,
+    keyFormatValid,
+    configured: endpointValid && modelValid && apiKey !== '' && keyFormatValid,
+    source,
   }
-  const environment = env ?? globalThis.process?.env ?? {}
-  for (const name of ['GEMINI_API_KEY', 'GOOGLE_API_KEY']) {
-    const value = environment?.[name]
-    if (typeof value === 'string' && value.trim() !== '') return { endpoint, model, apiKey: value.trim() }
-  }
-  return { endpoint, model, apiKey: '' }
 }

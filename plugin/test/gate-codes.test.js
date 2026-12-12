@@ -9,6 +9,7 @@ const GATE_CODES = [
   'guard_unavailable',
   'invalid_route',
   'empty_context',
+  'empty_question',
   'sensitive_input',
   'telemetry_unavailable',
   'explore_first',

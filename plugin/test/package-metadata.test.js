@@ -66,3 +66,19 @@ test('the shared manifests still describe this plugin the way the package manage
   assert.equal(manifest.icon, './icon.svg')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
 })
+
+test('the v2 host ships its decision modules without changing the package version', () => {
+  assert.equal(manifest.version, '0.24.0')
+  for (const name of ['decision-types', 'decision-config', 'decision-client', 'decision-advisor',
+    'advisor-content', 'advisor-protocol', 'advisor-state', 'advisor-service', 'advisor-repository',
+    'record-store', 'sensitive-text']) {
+    assert.ok(manifest.files.includes(name + '.js'), name)
+  }
+})
+
+test('shared protocol, config and advice parsing stay browser-safe', () => {
+  for (const name of ['advisor-protocol', 'decision-config', 'advisor-content', 'sensitive-text']) {
+    const code = readFileSync(new URL('../' + name + '.js', import.meta.url), 'utf8')
+    assert.doesNotMatch(code, /['"]node:|\bBuffer\s*[.(]/, name)
+  }
+})
