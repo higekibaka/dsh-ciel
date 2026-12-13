@@ -51,8 +51,8 @@ try {
   }
   owned.push(ctx.plugin(Gateway)); await owned.at(-1).await()
   owned.push(ctx.plugin({name:'ciel-protocol-under-test',apply:c=>apply(c,Config({}))}));await owned.at(-1).await()
-  assert.deepEqual(ADVISOR_METHODS,['readAdvice','callModelUsage'])
-  assert.equal(ADVISOR_REMOTE.descriptors.length,2)
+  assert.deepEqual(ADVISOR_METHODS,['readAdvice','callModelUsage','decisionCredentialStatus','listSessionAdvice'])
+  assert.equal(ADVISOR_REMOTE.descriptors.length,4)
   // One shared identity: the service base class the plugin extends is the very
   // object the host build provides, and it came from the checkout, not the
   // plugin workspace copy.
@@ -61,10 +61,17 @@ try {
   assert.deepEqual((await invoke('callModelUsage',{sessionId:'s',kind:'tool',id:'missing'})),{modelUsage:null})
   assert.equal((await invoke('readAdvice',{sessionId:'s',callId:'missing'})).ok,false)
   await assert.rejects(invoke('readAdvice',{sessionId:'s',callId:{invalid:true}}),{code:'gateway/input-invalid'})
+  const credentialStatus=await invoke('decisionCredentialStatus',{})
+  assert.equal(credentialStatus.ok,true);assert.equal(credentialStatus.status.officialEndpoint,true);assert.equal(typeof credentialStatus.status.configured,'boolean')
+  await assert.rejects(invoke('decisionCredentialStatus',{unexpected:true}),{code:'gateway/input-invalid'})
+  assert.deepEqual((await invoke('listSessionAdvice',{sessionId:'s'})),{ok:true,items:[]})
+  await assert.rejects(invoke('listSessionAdvice',{sessionId:'s',limit:999}),{code:'gateway/input-invalid'})
   const advice={schemaVersion:1,sessionId:'s',callId:'tool:c',kind:'tool',text:'Synthetic advice',items:[],issues:[],createdAt:1}
   await writeRecord('advice','s','tool:c',advice)
   const result=await invoke('readAdvice',{sessionId:'s',callId:'tool:c'})
   assert.equal(result.ok,true);assert.deepEqual(result.advice,advice)
+  const listed=await invoke('listSessionAdvice',{sessionId:'s'})
+  assert.equal(listed.ok,true);assert.equal(listed.items.length,1);assert.equal(listed.items[0].callId,'tool:c')
   await assert.rejects(invoke('start',{sessionId:'s',messageId:'m'}))
   await peer.dispose()
   await assert.rejects(invoke('readAdvice',{sessionId:'s',callId:'tool:c'}),{code:'gateway/peer-disposed'})

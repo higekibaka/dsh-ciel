@@ -53,7 +53,22 @@ try {
   let value = { ...plugin.__test.defaults }, user = {}, revision = 0
   const scopeListeners = new Set(), writes = [], registrations = []
   const remote = { $mount: async () => {}, $on: () => () => {} }
-  const rpc = { readAdvice: async () => ({ ok: false, error: 'fixture missing' }), callModelUsage: async () => ({ modelUsage: null }) }
+  const rpc = {
+    readAdvice: async () => ({ ok: false, error: 'fixture missing' }),
+    callModelUsage: async () => ({ modelUsage: null }),
+    decisionCredentialStatus: async () => ({
+      ok: true,
+      status: {
+        officialEndpoint: value.decisionEndpoint === plugin.__test.defaults.decisionEndpoint,
+        endpointValid: true,
+        modelValid: true,
+        keyFormatValid: true,
+        configured: Boolean(value.decisionApiKey),
+        source: value.decisionApiKey ? 'settings' : 'none',
+      },
+    }),
+    listSessionAdvice: async () => ({ ok: true, items: [] }),
+  }
   const ctx = {
     configForms: { describe: () => ({ getSnapshot: () => ({ view: { namespaces: [{ ns: 'advisor', secrets: [{ path: ['decisionApiKey'], set: Boolean(value.decisionApiKey) }] }] } }) }), get(entryId) { assert.equal(entryId, 'advisor'); return {
       getSnapshot: () => ({ status: 'ready', mode: 'host', writable: true, value: Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'decisionApiKey')), user: Object.fromEntries(Object.entries(user).filter(([key]) => key !== 'decisionApiKey')), revision }),
@@ -89,9 +104,10 @@ try {
   assert.ok(section, 'the panel registers on the bundle detail slot')
   assert.ok(!registrations.some(r => r.def.name === 'settings.section'), 'the settings sidebar entry is gone')
   assert.ok(!registrations.some(r => r.def.name === 'settings.plugin.item'))
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0))
   let root = createRoot(doc.getElementById('settings-fixture')); roots.push(root)
-  await act(async () => root.render(h(section.component, { view: 'page' })))
-  const click = async node => { assert.ok(node, 'control exists'); await act(async () => node.click()) }
+  await act(async () => { root.render(h(section.component, { view: 'page' })); await settle() })
+  const click = async node => { assert.ok(node, 'control exists'); await act(async () => { node.click(); await settle() }) }
   const button = label => [...doc.querySelectorAll('button')].find(n => n.textContent === label)
   const findInputByLabel = (label) => {
     let input = doc.querySelector(`input[aria-label="${label}"], button[role="switch"][aria-label="${label}"]`)
@@ -126,7 +142,7 @@ try {
   assert.equal(value.advisorDecisionEnabled, false, 'label click is staged, not persisted')
   assert.equal(findInputByLabel('启用 Ciel').getAttribute('aria-checked'), 'true', 'label toggles only its own switch')
   assert.equal((await clickLabel(decisionCaption, 'advisorDecisionEnabled', 'BUTTON')).getAttribute('aria-checked'), 'false')
-  await click(doc.querySelector('[data-ciel-settings-group="advisor"] [data-ciel-settings-group-head]'))
+  assert.equal(doc.querySelector('[data-ciel-settings-group="advisor"] [data-ciel-settings-group-head]').getAttribute('aria-expanded'), 'true')
   for (const [caption, key, tag] of [
     ['每个代理回合最多咨询几次', 'maxCallsPerTurn', 'INPUT'],
     ['顾问时限（秒）', 'advisorTimeoutSeconds', 'INPUT'],
@@ -159,7 +175,7 @@ try {
   await act(async () => root.unmount())
   assert.equal(scopeListeners.size, 0, 'panel subscription released on unmount')
   // The detail page remounts the panel when the user navigates away and back.
-  await act(async () => { root = createRoot(doc.getElementById('settings-fixture')); roots.push(root); root.render(h(section.component, { view: 'page' })) })
+  await act(async () => { root = createRoot(doc.getElementById('settings-fixture')); roots.push(root); root.render(h(section.component, { view: 'page' })); await settle() })
   assert.equal(sw().getAttribute('aria-checked'), 'false', 'draft survives panel remount')
   await click(button('放弃'))
   assert.equal(sw().getAttribute('aria-checked'), 'true')

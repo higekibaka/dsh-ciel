@@ -114,12 +114,18 @@ try {
 
   // ── the only fixture: Host data RPC ──────────────────────────────────────
   const ADVICE = { callId: 'tool:c-a', sessionId: 's-a', kind: 'tool', text: '顾问原始文本', items: [{tier:'high',title:'方向一',framing:'框架',pitfalls:'陷阱',verificationTarget:'验证'}], issues: [], modelUsage:{used:[{provider:'fixture',model:'fixed'}]}, createdAt:0 }
+  const SUMMARY = { callId: 'tool:c-a', kind: 'tool', createdAt: 0, itemCount: 1, titles: ['方向一'], hasPreamble: false, conflictCount: 0 }
   function createFixture() {
     const calls = []
     return { calls, async call(method, request) {
       calls.push({method,request})
-      assert.equal(method, 'readAdvice')
-      return request.sessionId === 's-a' && request.callId === 'tool:c-a' ? {ok:true,advice:ADVICE} : {ok:false,error:'fixture advice missing'}
+      if (method === 'readAdvice') {
+        return request.sessionId === 's-a' && request.callId === 'tool:c-a' ? {ok:true,advice:ADVICE} : {ok:false,error:'fixture advice missing'}
+      }
+      if (method === 'listSessionAdvice') {
+        return { ok: true, items: request.sessionId === 's-a' ? [SUMMARY] : [] }
+      }
+      assert.fail('unexpected advisor RPC method: ' + method)
     } }
   }
 
@@ -187,7 +193,8 @@ try {
     assert.match(visible(view).textContent,/顾问原始文本/)
     assert.match(visible(view).textContent,/方向一/)
     assert.match(visible(view).textContent,/不是核实过的证据/)
-    assert.equal(h.fixture.calls.length,1)
+    assert.equal(countCalls(h.fixture, 'readAdvice'), 1)
+    assert.ok(countCalls(h.fixture, 'listSessionAdvice', request => request.sessionId === 's-a') >= 1)
     ok('native resources and advice body render without model execution')
     await h.selectSession('s-b')
     await open(h.runtime,address,{kind:'ciel-advice'})
